@@ -271,20 +271,27 @@ function repartir(salaire, partEpargne, rec, at) {
   return {charges, fixes, besoins, commun, seuil, reste, epargne, plaisir: reste - epargne, loisirs, manque: Math.max(0, seuil - salaire)};
 }
 function renderSalaire(rec, at) {
-  const sal = +CFG.salaire || 0, p = CFG.epargnePart ?? 50, d = repartir(sal, p / 100, rec, at);
-  if (document.activeElement !== $('sal')) $('sal').value = sal ? String(sal).replace('.', ',') : '';
-  $('sal-ep').value = p; $('sal-ep-v').textContent = p + ' %';
+  const fixe = +CFG.salaire || 0, bonus = +CFG.variableMois || 0, p = CFG.epargnePart ?? 50, q = CFG.epargneVariable ?? 80, total = fixe + bonus;
+  for (const [id, v] of [['sal', fixe], ['sal-var', bonus]]) if (document.activeElement !== $(id)) $(id).value = v ? String(v).replace('.', ',') : '';
+  $('sal-ep').value = p; $('sal-ep-v').textContent = p + ' %'; $('sal-epv').value = q; $('sal-epv-v').textContent = q + ' %';
+  const d = repartir(fixe, p / 100, rec, at);
+  // Le variable comble d'abord ce que le fixe ne couvre pas ; seul le surplus se partage.
+  const comble = fixe ? Math.min(bonus, d.manque) : 0, surplus = fixe ? bonus - comble : 0, manque = d.manque - comble;
+  const epargne = d.epargne + surplus * q / 100, plaisir = d.plaisir + surplus * (1 - q / 100);
+  const detail = (base, plus) => 'fixe ' + eur0.format(base) + (bonus ? ' + variable ' + eur0.format(plus) : '');
   const parts = [['Charges personnelles', '#ff6b6b', d.charges, eur0.format(d.fixes) + ' de prélèvements + ' + eur0.format(d.besoins) + ' de santé, transports et impôts'], ['Compte commun', '#4fd1a5', d.commun, 'loyer, courses, énergie et box, ta part ' + state.ccSplit + ' %']];
-  if (sal && !d.manque) parts.push(['À mettre de côté', '#7c8cff', d.epargne, p + ' % de ce qui reste'], ['Pour le plaisir', '#f5b544', d.plaisir, 'restos, sorties, achats, voyages']);
-  $('sal-stack').hidden = !sal || !!d.manque;
+  const complet = fixe && !manque;
+  if (complet) parts.push(['À mettre de côté', '#7c8cff', epargne, detail(d.epargne, surplus * q / 100)], ['Pour le plaisir', '#f5b544', plaisir, detail(d.plaisir, surplus * (1 - q / 100))]);
+  $('sal-stack').hidden = !complet;
   $('sal-stack').replaceChildren(...parts.map(([, c, v]) => el('i', {style: `display:block;flex:${v};background:${c}`})));
-  $('sal-list').replaceChildren(...parts.map(([n, c, v, s]) => catRow(n, c, s, eur0.format(v), sal ? pct(v, sal) : 'par mois')));
-  $('sal-seuil').textContent = !sal ? 'Entre ton salaire net pour voir ce qui reste. Charges et compte commun demandent ' + eur0.format(d.seuil) + ' par mois.'
-    : d.manque ? 'Il manque ' + eur0.format(d.manque) + ' : charges et compte commun demandent ' + eur0.format(d.seuil) + ' par mois. Rien à épargner ni pour le plaisir à ce niveau.'
-    : 'Tes dépenses plaisir actuelles sont de ' + eur0.format(d.loisirs) + ' par mois en moyenne, ' + (d.loisirs > d.plaisir ? 'soit ' + eur0.format(d.loisirs - d.plaisir) + ' de plus que cette enveloppe.' : 'elles tiennent dans cette enveloppe.');
+  $('sal-list').replaceChildren(...parts.map(([n, c, v, s]) => catRow(n, c, s, eur0.format(v), fixe ? pct(v, total) : 'par mois')));
+  $('sal-seuil').textContent = !fixe ? 'Entre ton fixe net pour voir ce qui reste. Charges et compte commun demandent ' + eur0.format(d.seuil) + ' par mois.'
+    : manque ? 'Il manque ' + eur0.format(manque) + ' : charges et compte commun demandent ' + eur0.format(d.seuil) + ' par mois. Rien à épargner ni pour le plaisir ce mois-ci.'
+    : (d.manque ? 'Ton fixe ne couvre pas les charges et le compte commun : ' + eur0.format(comble) + ' de variable servent à combler. ' : '')
+      + 'Tes dépenses plaisir actuelles sont de ' + eur0.format(d.loisirs) + ' par mois en moyenne, ' + (d.loisirs > plaisir ? 'soit ' + eur0.format(d.loisirs - plaisir) + ' de plus que cette enveloppe.' : 'elles tiennent dans cette enveloppe.');
 }
 let salT = 0;
-function viderSalaire() { clearTimeout(salT); $('sal').value = ''; $('sal-seuil').textContent = ''; $('sal-list').replaceChildren(); $('sal-stack').replaceChildren(); }
+function viderSalaire() { clearTimeout(salT); $('sal').value = $('sal-var').value = ''; $('sal-seuil').textContent = ''; $('sal-list').replaceChildren(); $('sal-stack').replaceChildren(); }
 function garderSalaire(delai = 400) {
   clearTimeout(salT);
   salT = setTimeout(() => { if (coffre.ouvert()) coffre.donnees({format: 'cap-donnees', version: 1, reglages: CFG, couverture: COUVERTURE, operations: RAW.map(({key, ...r}) => r)}).catch(() => alerte('Le salaire n\'a pas pu être enregistré.')); }, delai);
@@ -299,7 +306,7 @@ function renderBudget() {
   $('cmp').replaceChildren(
     el('div', {}, el('div', {class: 'lab'}, 'Revenus réguliers connus'), el('div', {class: 'b', style: `width:${Math.max(rev / maxv * 100, 22)}%;background:#4fd1a5`}, eur0.format(rev))),
     el('div', {}, el('div', {class: 'lab'}, 'Dépenses d\'une année type'), el('div', {class: 'b', style: `width:${mois / maxv * 100}%;background:#ff6b6b`}, eur0.format(mois))));
-  $('cmp-note').textContent = rev ? `${rev < mois ? 'Il manque' : 'Il reste'} ${eur0.format(Math.abs(mois - rev))} par mois, en comptant seulement ${CFG.salaire ? 'ton salaire' : 'ce revenu : ' + ft.label} (${eur2.format(rev)}).` : 'Aucun revenu régulier repéré.';
+  $('cmp-note').textContent = rev ? `${rev < mois ? 'Il manque' : 'Il reste'} ${eur0.format(Math.abs(mois - rev))} par mois, en comptant seulement ${CFG.salaire ? 'ton salaire fixe' : 'ce revenu : ' + ft.label} (${eur2.format(rev)}).` : 'Aucun revenu régulier repéré.';
   $('fv-stack').replaceChildren(el('i', {style: `display:block;flex:${fixe};background:#7c8cff`}), el('i', {style: `display:block;flex:${variable};background:#f5b544`}));
   $('fv-mini').replaceChildren(el('div', {}, el('i', {style: 'background:#7c8cff'}), el('span', {}, 'Fixes ' + eur0.format(fixe)), el('span', {}, pct(fixe, mois))), el('div', {}, el('i', {style: 'background:#f5b544'}), el('span', {}, 'Variables ' + eur0.format(variable)), el('span', {}, pct(variable, mois))));
   const items = at.map(r => ({name: r.cat, value: r.mensuel * 12, color: COLORS[r.cat] || '#9ca3af', r}));
@@ -388,9 +395,9 @@ addEventListener('hashchange', fromHash);
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 $('search').addEventListener('input', e => { state.search = e.target.value; renderOperations(); });
 $('cc-split').addEventListener('input', e => { state.ccSplit = +e.target.value; save(); renderBudget(); });
-$('sal').addEventListener('input', e => { const v = parseFloat(e.target.value.replace(/[\s\u202f\u00a0€]/g, '').replace(',', '.')); CFG.salaire = v > 0 && v < 1e6 ? r2(v) : 0; garderSalaire(); renderBudget(); });
-for (const i of ['sal', 'sal-ep']) $(i).addEventListener('change', () => garderSalaire(0));
-$('sal-ep').addEventListener('input', e => { CFG.epargnePart = +e.target.value; garderSalaire(); renderBudget(); });
+for (const [id, cle] of [['sal', 'salaire'], ['sal-var', 'variableMois']]) $(id).addEventListener('input', e => { const v = parseFloat(e.target.value.replace(/[\s\u202f\u00a0€]/g, '').replace(',', '.')); CFG[cle] = v > 0 && v < 1e6 ? r2(v) : 0; garderSalaire(); renderBudget(); });
+for (const [id, cle] of [['sal-ep', 'epargnePart'], ['sal-epv', 'epargneVariable']]) $(id).addEventListener('input', e => { CFG[cle] = +e.target.value; garderSalaire(); renderBudget(); });
+for (const i of ['sal', 'sal-var', 'sal-ep', 'sal-epv']) $(i).addEventListener('change', () => garderSalaire(0));
 $('cc-loyer').addEventListener('click', () => { state.ccLoyer = !state.ccLoyer; save(); renderBudget(); });
 // ---------- Verrou, import et sauvegarde ----------
 let toastT;
