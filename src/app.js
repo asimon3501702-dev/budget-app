@@ -1,0 +1,429 @@
+'use strict';
+{
+// ---------- Réglages : fournis par le fichier de données, jamais par le code ----------
+let CFG = {}, BANKS = [], SHORT = {}, BANK_COLORS = {}, FIN = '', AN = 0, PERIODS = {};
+const PALETTE = ['#7c8cff', '#4fd1a5', '#f5b544', '#38bdf8', '#f472b6', '#a78bfa'];
+const COLORS = {
+  'Logement & énergie': '#4fd1a5', 'Crédits': '#ff6b6b', 'Voyages (train, Airbnb…)': '#7c8cff', 'Restaurants & bars': '#f5b544',
+  'Courses': '#38bdf8', 'Shopping & achats': '#f472b6', 'Sorties & loisirs': '#a78bfa', 'Virements à des proches': '#c4a484',
+  'Transports du quotidien': '#22d3ee', 'Abonnements numériques': '#818cf8', 'Téléphonie & internet': '#60a5fa', 'Sport': '#86efac',
+  'Santé & soins': '#fb7185', 'Tabac & vape': '#bfa37a', 'Assurances': '#c084fc', 'Autres / à identifier': '#9ca3af',
+  'Impôts': '#d6a36b', "Retraits d'espèces": '#94a3b8', 'Frais bancaires': '#fb923c', 'Dons': '#f9a8d4', "Jeux d'argent": '#fbbf24'
+};
+const SPEND_CATS = Object.keys(COLORS);
+
+
+const $ = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const eur0 = new Intl.NumberFormat('fr-FR', {style: 'currency', currency: 'EUR', maximumFractionDigits: 0});
+const eur2 = new Intl.NumberFormat('fr-FR', {style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2});
+const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const MOIS_LONG = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const r2 = v => Math.round(v * 100) / 100;
+const pct = (v, t) => (Math.round(v / (t || 1) * 1000) / 10).toString().replace('.', ',') + ' %';
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) { if (k === 'class') e.className = props[k]; else if (k === 'style') e.style.cssText = props[k]; else if (k.startsWith('on')) e.addEventListener(k.slice(2), props[k]); else e.setAttribute(k, props[k]); } for (const c of kids) if (c != null) e.append(c); return e; };
+const svgEl = (tag, attrs = {}) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+const initials = s => s.replace(/[^A-Za-zÀ-ÿ0-9 ]/g, ' ').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '•';
+const dateFr = d => { const [y, m, j] = d.split('-'); return +j + ' ' + MOIS[+m - 1]; };
+
+let RAW = [];
+let overrides = {};
+let state = {view: 'accueil', bank: '', period: 'annee', search: '', opFilter: 'depenses', ccSplit: 50, ccLoyer: false, calDay: 0};
+
+const tx = () => RAW.map(r => { const o = overrides[r.key]; if (!o) return r; return o === '__interne' ? {...r, kind: 'Interne', cat: 'Virements entre mes comptes', rec: ''} : {...r, kind: 'Dépense', cat: o}; });
+
+// ---------- Calculs ----------
+function recurrents(rows) {
+  const g = new Map();
+  for (const r of rows.filter(r => r.kind === 'Dépense' && r.rec)) { const k = r.bank + ' · ' + r.label; (g.get(k) || g.set(k, []).get(k)).push(r); }
+  const out = [];
+  for (const [cle, list] of g) {
+    const f = list[0]; let keep = list;
+    // Dernière échéance de chaque prélèvement : 26 jours glissants, pour garder deux contrats au même nom.
+    if (f.rec !== 'Abonnement annuel') { const jours = d => Date.parse(d) / 864e5, fin = Math.max(...list.map(r => jours(r.date))); keep = list.filter(r => fin - jours(r.date) < 26); }
+    for (const r of keep) {
+      let montant = r2(-r.amount);
+      if (keep.length === 1 && CFG.tarifs[cle] != null) montant = CFG.tarifs[cle];
+      out.push({cle, label: r.label, bank: r.bank, cat: r.cat, type: r.rec, jour: +r.date.slice(8), montant, annuel: r.rec === 'Abonnement annuel', moisAn: +r.date.slice(5, 7)});
+    }
+  }
+  return out.sort((a, b) => a.jour - b.jour || b.montant - a.montant);
+}
+function anneeType(rows, rec) {
+  const m = new Map(); const get = c => m.get(c) || (m.set(c, {cat: c, fixe: 0, variable: 0}), m.get(c));
+  for (const r of rec) get(r.cat).fixe += r.annuel ? r.montant / 12 : r.montant;
+  for (const r of rows.filter(r => r.kind === 'Dépense' && !r.rec)) {
+    if (r.bank === CFG.banquePrincipale) { if (r.month >= CFG.variablesDepuis) get(r.cat).variable += -r.amount / CFG.variablesMois; }
+    else get(r.cat).variable += -r.amount / 12;
+  }
+  return [...m.values()].map(o => ({...o, mensuel: o.fixe + o.variable})).filter(o => o.mensuel > 0.5).sort((a, b) => b.mensuel - a.mensuel);
+}
+const decale = (mois, n) => { const t = new Date(+mois.slice(0, 4), +mois.slice(5, 7) - 1 + n, 1); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0'); };
+const cles = ops => { const vus = new Map(); return ops.map(({key, ...r}) => { const base = [r.bank, r.date, r.label, r.amount].join('|'); const n = (vus.get(base) || 0) + 1; vus.set(base, n); return {...r, key: base + '|' + n}; }); };
+// Fusion : une opération déjà connue n'est jamais ajoutée deux fois.
+function fusionner(nouveau) {
+  // Un prélèvement constaté remplace celui qui était seulement prévu, jamais l'inverse.
+  const poste = r => [r.bank, r.month, r.label].join('|'), recus = cles(nouveau.operations);
+  const reels = l => new Set(l.filter(r => !r.prevu).map(poste)), dejaReels = reels(RAW), nouveauxReels = reels(recus);
+  const m = new Map(RAW.filter(r => !(r.prevu && nouveauxReels.has(poste(r)))).map(r => [r.key, r])); let ajout = 0;
+  for (const r of recus.filter(r => !(r.prevu && dejaReels.has(poste(r))))) { if (!m.has(r.key)) ajout++; m.set(r.key, r); }
+  const operations = [...m.values()].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).map(({key, ...r}, i) => ({...r, id: i + 1}));
+  return {ajout, pack: {format: 'cap-donnees', version: 1, reglages: {...CFG, ...nouveau.reglages}, operations}};
+}
+function preparer(pack) {
+  CFG = Object.assign({tarifs: {}, banques: [], notes: {}, regles: [], aVerifier: [], commun: {}, variablesMois: 12, variablesDepuis: '', revenuLibelle: ''}, pack.reglages);
+  RAW = cles(pack.operations);
+  const noms = CFG.banques.map(b => b.nom); for (const r of RAW) if (!noms.includes(r.bank)) { noms.push(r.bank); CFG.banques.push({nom: r.bank}); }
+  BANKS = noms; SHORT = {}; BANK_COLORS = {};
+  CFG.banques.forEach((b, i) => { SHORT[b.nom] = b.court || b.nom; BANK_COLORS[b.nom] = /^#[0-9a-f]{6}$/i.test(b.couleur || '') ? b.couleur : PALETTE[i % PALETTE.length]; });
+  const finP = RAW.reduce((m, r) => r.bank === CFG.banquePrincipale && r.date > m ? r.date : m, '');
+  if (CFG.variablesDepuis && finP) { const [y, m, j] = finP.split('-').map(Number), [y0, m0] = CFG.variablesDepuis.split('-').map(Number); CFG.variablesMois = Math.max(1, Math.round(((y - y0) * 12 + m - m0 + j / new Date(y, m, 0).getDate()) * 10) / 10); }
+  FIN = RAW.reduce((m, r) => r.date > m ? r.date : m, ''); AN = +FIN.slice(0, 4);
+  const m = FIN.slice(0, 7);
+  PERIODS = {annee: ['Année', AN + '-01', m, null], s6: ['6 mois', decale(m, -5), m, [decale(m, -11), decale(m, -6)]], s3: ['3 mois', decale(m, -2), m, [decale(m, -5), decale(m, -3)]], m1: ['Mois', m, m, [decale(m, -1), decale(m, -1)]]};
+  if (!PERIODS[state.period]) state.period = 'annee';
+  if (state.bank && !BANKS.includes(state.bank)) state.bank = '';
+}
+
+// ---------- Graphiques ----------
+function areaChart(box, pts, color, label) {
+  box.replaceChildren();
+  const W = box.clientWidth || 360, H = 170, padB = 22, padT = 10;
+  const svg = svgEl('svg', {viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': label});
+  const tip = el('div', {class: 'tip'});
+  box.append(svg, tip);
+  if (pts.length < 2) return;
+  const max = Math.max(...pts.map(p => p.v), 1);
+  const x = i => i / (pts.length - 1) * W, y = v => padT + (1 - v / max) * (H - padB - padT);
+  const id = 'g' + Math.random().toString(36).slice(2, 8);
+  const defs = svgEl('defs'); const lg = svgEl('linearGradient', {id, x1: 0, y1: 0, x2: 0, y2: 1});
+  lg.append(svgEl('stop', {offset: '0%', 'stop-color': color, 'stop-opacity': .35}), svgEl('stop', {offset: '100%', 'stop-color': color, 'stop-opacity': 0}));
+  defs.append(lg); svg.append(defs);
+  for (const f of [.5, 1]) svg.append(svgEl('line', {x1: 0, x2: W, y1: y(max * f), y2: y(max * f), stroke: '#262a33', 'stroke-dasharray': '3 4'}));
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.v).toFixed(1)}`).join('');
+  svg.append(svgEl('path', {d: line + `L${W} ${H - padB}L0 ${H - padB}Z`, fill: `url(#${id})`}));
+  svg.append(svgEl('path', {d: line, fill: 'none', stroke: color, 'stroke-width': 2.2, 'stroke-linejoin': 'round'}));
+  const idx = [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
+  idx.forEach((i, k) => { const t = svgEl('text', {x: x(i), y: H - 4, 'text-anchor': k === 0 ? 'start' : k === 2 ? 'end' : 'middle'}); t.textContent = dateFr(pts[i].d); svg.append(t); });
+  const cur = svgEl('line', {y1: padT, y2: H - padB, stroke: '#5b616c', opacity: 0}); const dot = svgEl('circle', {r: 4.5, fill: color, stroke: '#0a0b0f', 'stroke-width': 2, opacity: 0});
+  svg.append(cur, dot);
+  const show = ev => {
+    const rect = svg.getBoundingClientRect(); const px = (ev.clientX - rect.left) / rect.width * W;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round(px / W * (pts.length - 1))));
+    cur.setAttribute('x1', x(i)); cur.setAttribute('x2', x(i)); cur.setAttribute('opacity', 1);
+    dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(pts[i].v)); dot.setAttribute('opacity', 1);
+    tip.replaceChildren(el('b', {}, eur0.format(pts[i].v)), 'cumulé au ' + dateFr(pts[i].d));
+    tip.style.opacity = 1; const tw = tip.offsetWidth; tip.style.left = Math.min(Math.max(0, x(i) / W * rect.width - tw / 2), rect.width - tw) + 'px';
+  };
+  const hide = () => { tip.style.opacity = 0; cur.setAttribute('opacity', 0); dot.setAttribute('opacity', 0); };
+  svg.addEventListener('pointermove', show); svg.addEventListener('pointerdown', show); svg.addEventListener('pointerleave', hide);
+}
+function barsChart(box, months, keys, colors) {
+  box.replaceChildren();
+  const W = box.clientWidth || 360, H = 180, padB = 20;
+  const svg = svgEl('svg', {viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': 'Dépenses mensuelles par banque'});
+  const tip = el('div', {class: 'tip'}); box.append(svg, tip);
+  const max = Math.max(...months.map(m => m.total), 1);
+  const bw = W / months.length, inner = Math.max(6, bw * .58);
+  months.forEach((m, i) => {
+    let y0 = H - padB; const g = svgEl('g');
+    keys.forEach(k => { const h = m[k] / max * (H - padB - 8); if (h > 0) { g.append(svgEl('rect', {x: i * bw + (bw - inner) / 2, y: y0 - h, width: inner, height: Math.max(h - 1, 0.5), rx: 3, fill: colors[k]})); y0 -= h; } });
+    const t = svgEl('text', {x: i * bw + bw / 2, y: H - 4, 'text-anchor': 'middle'}); t.textContent = MOIS[i].replace('.', '').slice(0, bw < 26 ? 1 : 4); g.append(t);
+    const hit = svgEl('rect', {x: i * bw, y: 0, width: bw, height: H, fill: 'transparent'});
+    const show = () => { tip.replaceChildren(el('b', {}, MOIS_LONG[i] + ' : ' + eur0.format(m.total)), ...keys.filter(k => m[k] > 0).map(k => el('div', {}, SHORT[k] + ' ' + eur0.format(m[k])))); tip.style.opacity = 1; const rect = svg.getBoundingClientRect(); const tw = tip.offsetWidth; tip.style.left = Math.min(Math.max(0, (i * bw + bw / 2) / W * rect.width - tw / 2), rect.width - tw) + 'px'; };
+    hit.addEventListener('pointerenter', show); hit.addEventListener('pointerdown', show); hit.addEventListener('pointerleave', () => tip.style.opacity = 0);
+    g.append(hit); svg.append(g);
+  });
+}
+function donut(svg, items, top, bottom, onPick) {
+  svg.replaceChildren();
+  const total = items.reduce((s, i) => s + i.value, 0) || 1, cx = 110, cy = 110, R = 104, r = 78;
+  let a0 = -Math.PI / 2;
+  const c = [];
+  items.forEach(it => {
+    const frac = it.value / total; if (frac <= 0) return;
+    const a1 = a0 + Math.max(frac * 2 * Math.PI - 0.03, 0.004), large = a1 - a0 > Math.PI ? 1 : 0;
+    const p = (rad, a) => [cx + rad * Math.cos(a), cy + rad * Math.sin(a)];
+    const [x0, y0] = p(R, a0), [x1, y1] = p(R, a1), [x2, y2] = p(r, a1), [x3, y3] = p(r, a0);
+    const path = svgEl('path', {d: `M${x0} ${y0}A${R} ${R} 0 ${large} 1 ${x1} ${y1}L${x2} ${y2}A${r} ${r} 0 ${large} 0 ${x3} ${y3}Z`, fill: it.color});
+    path.addEventListener('pointerenter', () => { svg.classList.add('focus'); path.classList.add('on'); c[0].textContent = it.name.length > 16 ? it.name.slice(0, 15) + '…' : it.name; c[1].textContent = eur0.format(it.value); });
+    path.addEventListener('pointerleave', () => { svg.classList.remove('focus'); path.classList.remove('on'); c[0].textContent = top; c[1].textContent = bottom; });
+    if (onPick) path.addEventListener('click', () => onPick(it));
+    svg.append(path); a0 += frac * 2 * Math.PI;
+  });
+  [[100, 13, 500, top, '#8a909c'], [128, 24, 800, bottom, '#f3f4f7']].forEach(([yy, size, w, txt, fill]) => { const t = svgEl('text', {x: cx, y: yy, 'text-anchor': 'middle', 'font-size': size, 'font-weight': w, 'font-family': 'Manrope, Inter, sans-serif', fill}); t.textContent = txt; svg.append(t); c.push(t); });
+}
+const mini = (box, items, total, n = 5) => box.replaceChildren(...items.slice(0, n).map(i => el('div', {}, el('i', {style: 'background:' + i.color}), el('span', {}, i.name), el('span', {}, pct(i.value, total)))));
+const expanded = {};
+const fold = (box, key, rows, n = 8) => {
+  const open = expanded[key] || rows.length <= n + 1;
+  box.replaceChildren(...(open ? rows : rows.slice(0, n)));
+  if (rows.length > n + 1) box.append(el('button', {class: 'row', style: 'grid-template-columns:1fr;justify-items:center;color:var(--acc);font-weight:600;min-height:48px', onclick: () => { expanded[key] = !open; fold(box, key, rows, n); }}, open ? 'Réduire' : 'Voir les ' + rows.length + ' catégories'));
+};
+const groupTop = (list, n) => list.length <= n + 1 ? list : list.slice(0, n).concat([{name: 'Autres', value: list.slice(n).reduce((s, i) => s + i.value, 0), color: '#4b5160', rest: list.slice(n).map(i => i.name)}]);
+const catRow = (name, color, sub, value, extra, onclick, pbar) => el('button', {class: 'row', onclick: onclick || null, style: onclick ? '' : 'cursor:default'},
+  el('span', {class: 'ico', style: 'background:' + color}, initials(name)),
+  el('span', {}, el('span', {class: 't'}, name), el('span', {class: 's'}, sub), pbar != null ? el('div', {class: 'pbar'}, el('i', {style: `width:${pbar}%;background:${color}`})) : null),
+  el('span', {class: 'r'}, value, extra ? el('small', {}, extra) : null));
+
+// ---------- Vues ----------
+function renderAccueil() {
+  const [plab, from, to, prev] = PERIODS[state.period];
+  const all = tx().filter(r => r.kind === 'Dépense' && (!state.bank || r.bank === state.bank));
+  const sel = all.filter(r => r.month >= from && r.month <= to);
+  const total = sel.reduce((s, r) => s - r.amount, 0);
+  $('hero-total').textContent = eur0.format(total);
+  $('scope-badge').textContent = state.bank ? SHORT[state.bank] : 'Toutes banques';
+  $('hero-sub').textContent = (state.period === 'annee' ? 'en ' + AN : state.period === 'm1' ? 'en ' + MOIS_LONG[+FIN.slice(5, 7) - 1] + ' (au ' + +FIN.slice(8) + ')' : 'sur ' + plab) + ' · ' + sel.length + ' opérations';
+  const d = $('hero-delta');
+  if (prev) {
+    const pv = all.filter(r => r.month >= prev[0] && r.month <= prev[1]).reduce((s, r) => s - r.amount, 0);
+    if (pv > 0) { const ch = (total - pv) / pv * 100; d.hidden = false; d.className = 'delta' + (ch > 0 ? ' up' : ''); d.textContent = (ch > 0 ? '▲ ' : '▼ ') + Math.abs(Math.round(ch)) + ' %'; d.title = 'vs période précédente'; } else d.hidden = true;
+  } else d.hidden = true;
+  $('period').replaceChildren(...Object.entries(PERIODS).map(([k, p]) => el('button', {'aria-pressed': String(state.period === k), onclick: () => { state.period = k; save(); renderAccueil(); }}, p[0])));
+  $('bank-chips').replaceChildren(...[['', 'Toutes'], ...BANKS.map(b => [b, SHORT[b]])].map(([v, l]) => el('button', {class: 'chip', 'aria-pressed': String(state.bank === v), onclick: () => { state.bank = v; save(); renderAccueil(); }}, l)));
+  // courbe cumulée
+  const byDay = new Map(); for (const r of sel) byDay.set(r.date, (byDay.get(r.date) || 0) - r.amount);
+  const pts = []; let acc = 0;
+  const start = new Date(+from.slice(0, 4), +from.slice(5) - 1, 1), end = new Date(AN, +FIN.slice(5, 7) - 1, +FIN.slice(8));
+  for (let t = new Date(start); t <= end; t.setDate(t.getDate() + 1)) { const k = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); acc += byDay.get(k) || 0; pts.push({d: k, v: acc}); }
+  areaChart($('area'), pts, '#7c8cff', 'Dépenses cumulées sur la période');
+  // camembert
+  const m = new Map(); for (const r of sel) m.set(r.cat, (m.get(r.cat) || 0) - r.amount);
+  const cats = [...m].map(([name, value]) => ({name, value, color: COLORS[name] || '#9ca3af'})).sort((a, b) => b.value - a.value);
+  const pick = it => { state.opFilter = 'cat:' + (it.rest ? it.rest[0] : it.name); location.hash = 'operations'; };
+  $('rep-scope').textContent = cats.length + ' catégories';
+  donut($('donut'), groupTop(cats, 6), 'Total', eur0.format(total), pick);
+  mini($('donut-mini'), cats, total);
+  const n = new Map(); for (const r of sel) n.set(r.cat, (n.get(r.cat) || 0) + 1);
+  fold($('cat-list'), 'cat', cats.map(c => catRow(c.name, c.color, pct(c.value, total) + ' · ' + n.get(c.name) + ' opérations', eur0.format(c.value), null, () => pick(c), c.value / cats[0].value * 100)));
+  // barres mensuelles par banque (toujours l'année)
+  const months = MOIS.map((_, i) => { const k = AN + '-' + String(i + 1).padStart(2, '0'); const o = {total: 0}; BANKS.forEach(b => o[b] = 0); for (const r of all) if (r.month === k) { o[r.bank] -= r.amount; o.total -= r.amount; } return o; });
+  barsChart($('bars'), months, BANKS, BANK_COLORS);
+  $('bars-legend').replaceChildren(...BANKS.filter(b => !state.bank || b === state.bank).map(b => el('div', {}, el('i', {style: 'background:' + BANK_COLORS[b]}), el('span', {}, SHORT[b]), el('span', {}, ''))));
+  // habitudes
+  const h = new Map();
+  for (const r of sel.filter(r => !r.rec)) { const k = /^(UBR\* PENDING|UBER \*TRIP|UBER$|Uber$)/.test(r.label) ? 'Uber (courses)' : r.label; const o = h.get(k) || {k, cat: r.cat, n: 0, t: 0}; o.n++; o.t -= r.amount; h.set(k, o); }
+  const hab = [...h.values()].filter(o => o.n >= 3).sort((a, b) => b.n - a.n || b.t - a.t).slice(0, 6);
+  $('habits').replaceChildren(...(hab.length ? hab.map(o => catRow(o.k, COLORS[o.cat] || '#9ca3af', o.n + ' passages · ' + eur2.format(o.t / o.n) + ' en moyenne', eur0.format(o.t), null, () => { state.search = o.k === 'Uber (courses)' ? 'uber' : o.k; state.opFilter = 'depenses'; location.hash = 'operations'; })) : [el('p', {class: 'note'}, 'Pas de commerce visité 3 fois ou plus sur cette période.')]));
+  // épargne
+  const ep = tx().filter(r => r.kind === 'Épargne' && r.date.startsWith(String(AN))).sort((a, b) => a.date < b.date ? -1 : 1);
+  $('ep-in').textContent = eur0.format(ep.filter(r => r.amount < 0).reduce((s, r) => s - r.amount, 0));
+  $('ep-net').textContent = eur0.format(ep.reduce((s, r) => s - r.amount, 0));
+  const epd = new Map(); for (const r of ep) epd.set(r.date, (epd.get(r.date) || 0) - r.amount);
+  const ept = []; let ea = 0; for (let t = new Date(AN, 0, 1); t <= end; t.setDate(t.getDate() + 1)) { const k = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); ea += epd.get(k) || 0; ept.push({d: k, v: Math.max(ea, 0)}); }
+  areaChart($('ep-chart'), ept, '#4fd1a5', 'Épargne nette cumulée ' + AN);
+}
+function renderRecurrent() {
+  const rows = tx(); const rec = recurrents(rows); const mensuels = rec.filter(r => !r.annuel);
+  const tot = mensuels.reduce((s, r) => s + r.montant, 0);
+  $('rec-total').textContent = eur0.format(tot);
+  $('rec-sub').textContent = mensuels.length + ' prélèvements par mois · ' + eur0.format(tot * 12) + ' par an';
+  const variable = anneeType(rows, rec).reduce((s, r) => s + r.variable, 0);
+  $('soldes').replaceChildren(...BANKS.map(b => {
+    const p = mensuels.filter(r => r.bank === b).reduce((s, r) => s + r.montant, 0), carte = b === CFG.banquePrincipale ? variable : 0;
+    const card = el('div', {class: 'card', style: 'padding:14px 16px'});
+    card.append(el('div', {style: 'display:flex;justify-content:space-between;align-items:center;gap:10px'},
+      el('div', {style: 'display:flex;gap:12px;align-items:center'}, el('span', {class: 'ico', style: 'background:' + BANK_COLORS[b]}, initials(b)), el('div', {}, el('div', {style: 'font-weight:600'}, b), el('div', {class: 'note', style: 'margin:0'}, mensuels.filter(r => r.bank === b).length + ' prélèvements' + (carte ? ' + carte' : '')))),
+      el('div', {class: 'num', style: 'font-size:22px;font-weight:800'}, eur0.format(p + carte))));
+    if (carte) card.append(el('div', {class: 'stack', style: 'margin-bottom:0'}, el('i', {style: `display:block;flex:${p};background:${BANK_COLORS[b]}`}), el('i', {style: `display:block;flex:${carte};background:#3a3f4b`})), el('div', {class: 'note', style: 'margin-top:6px'}, eur2.format(p) + ' de prélèvements · ' + eur0.format(carte) + ' de dépenses carte en moyenne'));
+    return card;
+  }));
+  // calendrier
+  const byDay = new Map(); for (const r of mensuels) (byDay.get(r.jour) || byDay.set(r.jour, []).get(r.jour)).push(r);
+  $('calgrid').replaceChildren(...Array.from({length: 31}, (_, i) => { const dd = i + 1, list = byDay.get(dd); const b = el('button', {class: list ? 'has' : '', 'aria-pressed': String(state.calDay === dd), 'aria-label': dd + (list ? ' : ' + list.length + ' prélèvement(s)' : ''), onclick: () => { state.calDay = state.calDay === dd ? 0 : dd; renderRecurrent(); }}, String(dd)); if (list) b.style.setProperty('--dotc', BANK_COLORS[list[0].bank]); return b; }));
+  const shown = (state.calDay ? rec.filter(r => !r.annuel && r.jour === state.calDay) : rec);
+  $('cal-sel').textContent = state.calDay ? 'le ' + state.calDay + ' · ' + eur2.format(shown.reduce((s, r) => s + r.montant, 0)) : 'touche un jour';
+  $('calendar').replaceChildren(...shown.map(r => catRow(r.label, BANK_COLORS[r.bank], 'le ' + r.jour + (r.annuel ? ' ' + MOIS_LONG[r.moisAn - 1] + ', chaque année' : '') + ' · ' + SHORT[r.bank] + ' · ' + r.type, eur2.format(r.montant))));
+  const bt = new Map(); for (const r of mensuels) bt.set(r.type, (bt.get(r.type) || 0) + r.montant);
+  const pal = ['#4fd1a5', '#ff6b6b', '#818cf8', '#f5b544', '#38bdf8', '#c084fc', '#fb923c', '#f9a8d4'];
+  const items = [...bt].sort((a, b) => b[1] - a[1]).map(([name, value], i) => ({name, value, color: pal[i % pal.length]}));
+  donut($('donut-rec'), items, 'Par mois', eur0.format(tot)); mini($('rec-mini'), items, tot, 6);
+}
+function renderBudget() {
+  const rows = tx(); const rec = recurrents(rows); const at = anneeType(rows, rec);
+  const fixe = at.reduce((s, r) => s + r.fixe, 0), variable = at.reduce((s, r) => s + r.variable, 0), mois = fixe + variable;
+  $('bud-total').textContent = eur0.format(mois * 12);
+  $('bud-sub').textContent = eur0.format(mois) + ' par mois en moyenne';
+  const ft = CFG.revenuLibelle ? rows.filter(r => r.amount > 0 && r.label.includes(CFG.revenuLibelle)).pop() : null;
+  const rev = ft ? ft.amount : 0, maxv = Math.max(rev, mois);
+  $('cmp').replaceChildren(
+    el('div', {}, el('div', {class: 'lab'}, 'Revenus réguliers connus'), el('div', {class: 'b', style: `width:${Math.max(rev / maxv * 100, 22)}%;background:#4fd1a5`}, eur0.format(rev))),
+    el('div', {}, el('div', {class: 'lab'}, 'Dépenses d\'une année type'), el('div', {class: 'b', style: `width:${mois / maxv * 100}%;background:#ff6b6b`}, eur0.format(mois))));
+  $('cmp-note').textContent = rev ? `${rev < mois ? 'Il manque' : 'Il reste'} ${eur0.format(Math.abs(mois - rev))} par mois, en comptant seulement ce revenu : ${ft.label} (${eur2.format(rev)}).` : 'Aucun revenu régulier repéré.';
+  $('fv-stack').replaceChildren(el('i', {style: `display:block;flex:${fixe};background:#7c8cff`}), el('i', {style: `display:block;flex:${variable};background:#f5b544`}));
+  $('fv-mini').replaceChildren(el('div', {}, el('i', {style: 'background:#7c8cff'}), el('span', {}, 'Fixes ' + eur0.format(fixe)), el('span', {}, pct(fixe, mois))), el('div', {}, el('i', {style: 'background:#f5b544'}), el('span', {}, 'Variables ' + eur0.format(variable)), el('span', {}, pct(variable, mois))));
+  const items = at.map(r => ({name: r.cat, value: r.mensuel * 12, color: COLORS[r.cat] || '#9ca3af', r}));
+  donut($('donut-bud'), groupTop(items, 6), 'Par an', eur0.format(mois * 12)); mini($('bud-mini'), items, mois * 12);
+  fold($('bud-list'), 'bud', items.map(i => catRow(i.name, i.color, [i.r.fixe > 0.5 ? eur0.format(i.r.fixe) + ' fixes' : '', i.r.variable > 0.5 ? eur0.format(i.r.variable) + ' variables' : ''].filter(Boolean).join(' + ') + ' / mois', eur0.format(i.value), 'par an', null, i.value / items[0].value * 100)));
+  // compte commun
+  const part = state.ccSplit / 100;
+  const courses = (at.find(r => r.cat === 'Courses') || {mensuel: 0}).mensuel;
+  const box = rec.filter(r => r.label === CFG.commun.box).sort((a, b) => b.montant - a.montant)[0];
+  const energie = rec.find(r => r.label === CFG.commun.energie), loyer = rec.find(r => r.type === 'Loyer');
+  const lines = [{name: 'Courses', foyer: courses / 0.5, color: COLORS['Courses']}, {name: 'Box internet', foyer: box ? box.montant : 0, color: COLORS['Téléphonie & internet']}, {name: 'Énergie', foyer: energie ? energie.montant : 0, color: COLORS['Logement & énergie']}];
+  if (state.ccLoyer) lines.push({name: 'Loyer', foyer: loyer ? loyer.montant / 0.5 : 0, color: '#2f9e7a'});
+  const foyer = lines.reduce((s, l) => s + l.foyer, 0);
+  $('cc-part').textContent = eur0.format(foyer * part); $('cc-foyer').textContent = eur0.format(foyer);
+  $('cc-split-v').textContent = state.ccSplit + ' %'; $('cc-split').value = state.ccSplit;
+  $('cc-loyer').setAttribute('aria-pressed', String(state.ccLoyer));
+  $('cc-list').replaceChildren(...lines.map(l => catRow(l.name, l.color, eur2.format(l.foyer) + ' à deux', eur2.format(l.foyer * part), 'ta part')));
+}
+function renderOperations() {
+  const rows = tx();
+  const catF = state.opFilter.startsWith('cat:') ? state.opFilter.slice(4) : '';
+  const chips = [['depenses', 'Dépenses'], ['rec', 'Récurrent'], ['revenus', 'Revenus'], ['epargne', 'Épargne'], ['interne', 'Internes'], ['toutes', 'Tout']].map(([v, l]) => el('button', {class: 'chip', 'aria-pressed': String(state.opFilter === v), onclick: () => { state.opFilter = v; renderOperations(); }}, l));
+  if (catF) chips.unshift(el('button', {class: 'chip', 'aria-pressed': 'true', onclick: () => { state.opFilter = 'depenses'; renderOperations(); }}, catF + '  ✕'));
+  $('op-chips').replaceChildren(...chips);
+  if ($('search').value !== state.search) $('search').value = state.search;
+  const q = state.search.trim().toLowerCase();
+  let list = rows.filter(r => catF ? r.cat === catF && r.kind === 'Dépense' : ({depenses: r.kind === 'Dépense', rec: !!r.rec, revenus: r.kind === 'Revenu', epargne: r.kind === 'Épargne', interne: r.kind === 'Interne', toutes: true})[state.opFilter]);
+  if (q) list = list.filter(r => (r.label + ' ' + r.cat + ' ' + r.bank + ' ' + Math.abs(r.amount).toFixed(2).replace('.', ',')).toLowerCase().includes(q));
+  list = list.slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id);
+  $('ops-count').textContent = list.length + ' opérations';
+  const LIMIT = 250, box = $('ops'); box.replaceChildren(); let card = null, cur = '';
+  for (const r of list.slice(0, LIMIT)) {
+    if (r.date !== cur) { cur = r.date; const d = new Date(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8)); box.append(el('div', {class: 'datehdr'}, d.toLocaleDateString('fr-FR', {weekday: 'long', day: 'numeric', month: 'long'}))); card = el('div', {class: 'card', style: 'padding:2px 14px'}); box.append(card); }
+    const b = catRow(r.label, COLORS[r.cat] || '#4b5160', r.cat + ' · ' + SHORT[r.bank] + (r.prevu ? ' · prévu' : '') + (overrides[r.key] ? ' · corrigé' : ''), (r.amount > 0 ? '+' : '') + eur2.format(r.amount), null, () => openSheet(r));
+    if (r.amount > 0) b.querySelector('.r').classList.add('pos');
+    card.append(b);
+  }
+  if (!list.length) box.append(el('p', {class: 'note'}, 'Aucune opération ne correspond.'));
+  $('ops-more').textContent = list.length > LIMIT ? `${LIMIT} affichées sur ${list.length}. Affine la recherche pour voir les autres.` : '';
+}
+function renderReglages() {
+  $('rules').replaceChildren(...CFG.regles.map(([c, k]) => el('tr', {}, el('td', {}, el('span', {style: 'display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:8px;background:' + (COLORS[c] || '#4b5160')}), c), el('td', {style: 'color:var(--mute)'}, k))));
+  $('verifier').replaceChildren(...CFG.aVerifier.map(t => el('li', {}, t)));
+  $('verifier-bloc').hidden = !CFG.aVerifier.length;
+  const n = Object.keys(overrides).length;
+  $('data-info').textContent = RAW.length + ' opérations, jusqu\'au ' + FIN.split('-').reverse().join('/') + ' · ' + n + (n > 1 ? ' corrections' : ' correction');
+}
+function textes() {
+  for (const n of document.querySelectorAll('[data-note]')) { n.textContent = CFG.notes[n.dataset.note] || ''; n.hidden = !n.textContent; }
+  for (const n of document.querySelectorAll('[data-an]')) n.textContent = AN + +n.dataset.an;
+}
+
+// ---------- Fiche de correction ----------
+let sheetRow = null;
+function openSheet(r) {
+  sheetRow = r;
+  $('sheet-title').textContent = r.label;
+  $('sheet-sub').textContent = eur2.format(r.amount) + ' · ' + r.date.split('-').reverse().join('/') + ' · ' + r.bank;
+  const opts = SPEND_CATS.map(c => el('button', {class: 'chip', 'aria-pressed': String(r.kind === 'Dépense' && r.cat === c), onclick: () => setCat(c)}, c));
+  opts.push(el('button', {class: 'chip', 'aria-pressed': String(r.kind === 'Interne'), onclick: () => setCat('__interne')}, 'Virement interne (exclure)'));
+  if (overrides[r.key]) opts.push(el('button', {class: 'chip', onclick: () => setCat(null)}, 'Revenir au classement d\'origine'));
+  $('sheet-opts').replaceChildren(...opts); $('sheet').classList.add('open'); $('sheet-close').focus();
+}
+function closeSheet() { $('sheet').classList.remove('open'); sheetRow = null; }
+function setCat(c) {
+  if (!sheetRow) return;
+  if (c === null) delete overrides[sheetRow.key]; else overrides[sheetRow.key] = c;
+  coffre.corrections(overrides).catch(() => alerte('La correction n\'a pas pu être enregistrée.'));
+  closeSheet(); render();
+}
+$('sheet-close').addEventListener('click', closeSheet);
+$('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+// ---------- Navigation et état ----------
+const VIEWS = ['accueil', 'recurrent', 'budget', 'operations', 'reglages'];
+function render() {
+  if (!RAW.length) return;
+  for (const s of document.querySelectorAll('[data-view]')) s.hidden = s.id !== 'v-' + state.view;
+  for (const t of document.querySelectorAll('.tab')) { if (t.dataset.tab === state.view) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); }
+  ({accueil: renderAccueil, recurrent: renderRecurrent, budget: renderBudget, operations: renderOperations, reglages: renderReglages})[state.view]();
+}
+function fromHash() { const h = location.hash.slice(1); if (VIEWS.includes(h)) state.view = h; render(); window.scrollTo(0, 0); }
+function save() { try { localStorage.setItem('depenses-ui', JSON.stringify({bank: state.bank, period: state.period, ccSplit: state.ccSplit, ccLoyer: state.ccLoyer})); } catch (e) {} }
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { if (location.hash.slice(1) === t.dataset.tab) fromHash(); else location.hash = t.dataset.tab; });
+addEventListener('hashchange', fromHash);
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(render, 150); });
+$('search').addEventListener('input', e => { state.search = e.target.value; renderOperations(); });
+$('cc-split').addEventListener('input', e => { state.ccSplit = +e.target.value; save(); renderBudget(); });
+$('cc-loyer').addEventListener('click', () => { state.ccLoyer = !state.ccLoyer; save(); renderBudget(); });
+// ---------- Verrou, import et sauvegarde ----------
+let toastT;
+function alerte(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, 3500); }
+function porte(nom) {
+  const ouvert = !nom;
+  $('gate').hidden = ouvert; $('app').hidden = !ouvert; document.querySelector('.tabs').hidden = !ouvert;
+  for (const n of ['installer', 'importer', 'verrou']) $('g-' + n).hidden = n !== nom;
+  for (const i of ['g-code', 'g-code1', 'g-code2']) $(i).value = '';
+  $('g-err1').textContent = $('g-err2').textContent = ''; $('g-oubli-conf').hidden = true;
+}
+function demarrer({donnees, corrections}) {
+  overrides = corrections || {}; preparer(donnees); textes(); porte('');
+  if (VIEWS.includes(location.hash.slice(1))) fromHash(); else render();
+}
+function verrouiller() {
+  coffre.fermer(); closeSheet(); RAW = []; overrides = {}; CFG = {}; state.search = ''; state.opFilter = 'depenses';
+  for (const n of ['hero-total', 'cat-list', 'habits', 'soldes', 'calendar', 'bud-list', 'cc-list', 'ops', 'rules', 'verifier']) $(n).replaceChildren();
+  porte('verrou');
+}
+async function lire(fichier) {
+  let p; try { p = JSON.parse(await fichier.text()); } catch (e) { throw new Error('Ce fichier n\'est pas lisible.'); }
+  const ok = p && p.format === 'cap-donnees' && p.version === 1 && p.reglages && Array.isArray(p.operations) && p.operations.length
+    && p.operations.every(r => r && typeof r.bank === 'string' && typeof r.label === 'string' && Number.isFinite(r.amount) && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.month === r.date.slice(0, 7) && typeof r.kind === 'string' && typeof r.cat === 'string');
+  if (!ok) throw new Error('Ce n\'est pas un fichier de données de l\'app.');
+  const corrections = p.corrections || null; delete p.corrections;
+  return {donnees: p, corrections};
+}
+let choisi = null;
+const occupe = async (bouton, f) => { bouton.disabled = true; try { await f(); } finally { bouton.disabled = false; } };
+$('g-continuer').addEventListener('click', () => porte('importer'));
+$('g-choisir').addEventListener('click', () => $('g-fichier').click());
+$('g-fichier').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return; $('g-err1').textContent = '';
+  try { choisi = await lire(f); $('g-choisir').textContent = '✓ ' + choisi.donnees.operations.length + ' opérations'; } catch (x) { choisi = null; $('g-choisir').textContent = 'Choisir le fichier'; $('g-err1').textContent = x.message; }
+  e.target.value = '';
+});
+$('g-creer').addEventListener('click', () => occupe($('g-creer'), async () => {
+  const c = $('g-code1').value, err = $('g-err1');
+  if (!choisi) return void (err.textContent = 'Choisis d\'abord ton fichier.');
+  if (!/^\d{6,}$/.test(c)) return void (err.textContent = 'Le code doit avoir au moins 6 chiffres.');
+  if (c !== $('g-code2').value) return void (err.textContent = 'Les deux codes sont différents.');
+  try { await coffre.creer(c, choisi.donnees, choisi.corrections || {}); const d = choisi; choisi = null; $('g-choisir').textContent = 'Choisir le fichier'; navigator.storage?.persist?.().catch(() => {}); demarrer(d); }
+  catch (x) { err.textContent = 'L\'enregistrement a échoué sur cet appareil.'; }
+}));
+const ouvrir = () => occupe($('g-ouvrir'), async () => {
+  $('g-err2').textContent = '';
+  try { demarrer(await coffre.ouvrir($('g-code').value)); } catch (x) { $('g-code').value = ''; $('g-err2').textContent = 'Code incorrect.'; }
+});
+$('g-ouvrir').addEventListener('click', ouvrir);
+for (const i of ['g-code1', 'g-code2']) $(i).addEventListener('input', () => $('g-err1').textContent = '');
+$('g-code').addEventListener('keydown', e => { if (e.key === 'Enter') ouvrir(); });
+$('g-oubli').addEventListener('click', () => $('g-oubli-conf').hidden = false);
+const toutEffacer = async () => { await coffre.effacer(); RAW = []; overrides = {}; localStorage.removeItem('depenses-ui'); porte('importer'); };
+$('g-effacer').addEventListener('click', toutEffacer);
+
+// Un second appui confirme les actions qui effacent.
+function confirmer(id, texte, action) {
+  const b = $(id), avant = b.textContent; let t;
+  b.addEventListener('click', () => { if (b.dataset.sur) { clearTimeout(t); delete b.dataset.sur; b.textContent = avant; action(); } else { b.dataset.sur = 1; b.textContent = texte; t = setTimeout(() => { delete b.dataset.sur; b.textContent = avant; }, 4000); } });
+}
+confirmer('effacer', 'Appuie encore pour tout effacer', toutEffacer);
+confirmer('reset', 'Appuie encore pour confirmer', async () => { overrides = {}; await coffre.corrections(overrides); render(); alerte('Corrections effacées.'); });
+$('verrouiller').addEventListener('click', verrouiller);
+$('maj').addEventListener('click', () => $('maj-fichier').click());
+$('maj-fichier').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const n = await lire(f); const {ajout, pack} = fusionner(n.donnees); await coffre.donnees(pack); if (n.corrections) { overrides = {...overrides, ...n.corrections}; await coffre.corrections(overrides); } preparer(pack); textes(); render(); alerte(ajout ? ajout + ' opérations ajoutées.' : 'Aucune nouvelle opération.'); }
+  catch (x) { alerte(x.message || 'La mise à jour a échoué.'); }
+});
+$('exporter').addEventListener('click', async () => {
+  const contenu = JSON.stringify({format: 'cap-donnees', version: 1, reglages: CFG, operations: RAW.map(({key, ...r}) => r), corrections: overrides});
+  const f = new File([contenu], 'donnees-' + FIN + '.json', {type: 'application/json'});
+  if (navigator.canShare?.({files: [f]})) { try { await navigator.share({files: [f]}); } catch (e) { if (e.name !== 'AbortError') alerte('Le partage a échoué.'); } return; }
+  const a = el('a', {href: URL.createObjectURL(f), download: f.name}); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+
+// Verrouillage après une minute en arrière-plan.
+let cache = 0;
+document.addEventListener('visibilitychange', () => { if (document.hidden) cache = Date.now(); else if (cache && coffre.ouvert() && Date.now() - cache > 60000) verrouiller(); });
+
+try { Object.assign(state, JSON.parse(localStorage.getItem('depenses-ui') || '{}')); } catch (e) {}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+const installee = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const mobile = /iPhone|iPad|Android/.test(navigator.userAgent);
+coffre.existe().then(oui => porte(oui ? 'verrou' : mobile && !installee ? 'installer' : 'importer')).catch(() => { porte('importer'); $('g-err1').textContent = 'Le stockage est bloqué. Quitte la navigation privée.'; });
+}
