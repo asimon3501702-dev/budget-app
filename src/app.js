@@ -61,18 +61,31 @@ function anneeType(rows, rec) {
 const decale = (mois, n) => { const t = new Date(+mois.slice(0, 4), +mois.slice(5, 7) - 1 + n, 1); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0'); };
 const cles = ops => { const vus = new Map(); return ops.map(({key, ...r}) => { const base = [r.bank, r.date, r.label, r.amount].join('|'); const n = (vus.get(base) || 0) + 1; vus.set(base, n); return {...r, key: base + '|' + n}; }); };
 // Fusion : une opération déjà connue n'est jamais ajoutée deux fois.
+let COUVERTURE = [];
 function fusionner(nouveau) {
-  // Un prélèvement constaté remplace celui qui était seulement prévu, jamais l'inverse.
-  const poste = r => [r.bank, r.month, r.label].join('|'), recus = cles(nouveau.operations);
-  const reels = l => new Set(l.filter(r => !r.prevu).map(poste)), dejaReels = reels(RAW), nouveauxReels = reels(recus);
-  const m = new Map(RAW.filter(r => !(r.prevu && nouveauxReels.has(poste(r)))).map(r => [r.key, r])); let ajout = 0;
-  for (const r of recus.filter(r => !(r.prevu && dejaReels.has(poste(r))))) { if (!m.has(r.key)) ajout++; m.set(r.key, r); }
-  const operations = [...m.values()].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).map(({key, ...r}, i) => ({...r, id: i + 1}));
-  return {ajout, pack: {format: 'cap-donnees', version: 1, reglages: {...CFG, ...nouveau.reglages}, operations}};
+  // Sur une période couverte par un vrai relevé, plus rien n'est « prévu ».
+  const couverture = [...new Map([...COUVERTURE, ...(Array.isArray(nouveau.couverture) ? nouveau.couverture : [])].filter(c => c && c.bank && c.du && c.au).map(c => [[c.bank, c.du, c.au].join('|'), c])).values()];
+  const perime = r => r.prevu && couverture.some(c => c.bank === r.bank && r.date >= c.du && r.date <= c.au);
+  const avant = new Set(RAW.map(r => r.key)), m = new Map(RAW.map(r => [r.key, r]));
+  for (const r of cles(nouveau.operations)) { const v = m.get(r.key); m.set(r.key, v && v.remplace ? {...r, remplace: v.remplace} : v && !v.prevu && r.prevu ? v : r); }
+  // Un prélèvement constaté remplace une seule ligne prévue : même banque, mois et libellé, montant le plus proche.
+  const deja = new Set([...m.values()].map(r => r.remplace).filter(Boolean));
+  for (const [k, r] of m) if (r.prevu && deja.has(k)) m.delete(k);
+  const poste = r => [r.bank, r.month, r.label].join('|'), prevus = [...m.values()].filter(r => r.prevu), paires = [];
+  for (const r of m.values()) if (!r.prevu && !r.remplace) for (const q of prevus) if (poste(q) === poste(r)) paires.push([Math.abs(q.amount - r.amount), r.key, q.key]);
+  const pris = new Set();
+  for (const [, reel, prevu] of paires.sort((a, b) => a[0] - b[0])) {
+    if (pris.has(reel) || pris.has(prevu)) continue;
+    pris.add(reel); pris.add(prevu); m.set(reel, {...m.get(reel), remplace: prevu}); m.delete(prevu);
+    if (overrides[prevu] && !overrides[reel]) overrides[reel] = overrides[prevu];
+  }
+  for (const [k, r] of m) if (perime(r)) m.delete(k);
+  const operations = [...m.values()].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0), ajout = operations.filter(r => !avant.has(r.key)).length;
+  return {ajout, pack: {format: 'cap-donnees', version: 1, reglages: {...CFG, ...nouveau.reglages}, couverture, operations: operations.map(({key, ...r}, i) => ({...r, id: i + 1}))}};
 }
 function preparer(pack) {
   CFG = Object.assign({tarifs: {}, banques: [], notes: {}, regles: [], aVerifier: [], commun: {}, variablesMois: 12, variablesDepuis: '', revenuLibelle: ''}, pack.reglages);
-  RAW = cles(pack.operations);
+  RAW = cles(pack.operations); COUVERTURE = pack.couverture || [];
   const noms = CFG.banques.map(b => b.nom); for (const r of RAW) if (!noms.includes(r.bank)) { noms.push(r.bank); CFG.banques.push({nom: r.bank}); }
   BANKS = noms; SHORT = {}; BANK_COLORS = {};
   CFG.banques.forEach((b, i) => { SHORT[b.nom] = b.court || b.nom; BANK_COLORS[b.nom] = /^#[0-9a-f]{6}$/i.test(b.couleur || '') ? b.couleur : PALETTE[i % PALETTE.length]; });
@@ -240,27 +253,62 @@ function renderRecurrent() {
   const items = [...bt].sort((a, b) => b[1] - a[1]).map(([name, value], i) => ({name, value, color: pal[i % pal.length]}));
   donut($('donut-rec'), items, 'Par mois', eur0.format(tot)); mini($('rec-mini'), items, tot, 6);
 }
+// Le loyer, la box, l'énergie et les courses vont au compte commun : ils sont retirés des charges pour n'être comptés qu'une fois.
+function lignesCommunes(rec, at) {
+  const box = rec.filter(r => r.label === CFG.commun.box).sort((a, b) => b.montant - a.montant)[0];
+  const energie = rec.find(r => r.label === CFG.commun.energie), loyer = rec.find(r => r.type === 'Loyer');
+  const courses = (at.find(r => r.cat === 'Courses') || {mensuel: 0}).mensuel;
+  return {box, energie, loyer, courses};
+}
+const NECESSAIRES = ['Santé & soins', 'Transports du quotidien', 'Impôts', 'Assurances', 'Frais bancaires', 'Crédits', 'Logement & énergie', 'Téléphonie & internet'];
+function repartir(salaire, partEpargne, rec, at) {
+  const part = state.ccSplit / 100, {box, energie, loyer, courses} = lignesCommunes(rec, at), communs = [box, energie, loyer];
+  const fixes = rec.filter(r => !communs.includes(r) && r.cat !== 'Courses').reduce((s, r) => s + (r.annuel ? r.montant / 12 : r.montant), 0);
+  const besoins = at.filter(r => NECESSAIRES.includes(r.cat)).reduce((s, r) => s + r.variable, 0);
+  const loisirs = at.filter(r => r.cat !== 'Courses' && !NECESSAIRES.includes(r.cat)).reduce((s, r) => s + r.variable, 0);
+  const commun = (box ? box.montant : 0) * part + (energie ? energie.montant : 0) * part + (loyer ? loyer.montant / 0.5 : 0) * part + courses / 0.5 * part;
+  const charges = fixes + besoins, seuil = charges + commun, reste = Math.max(0, salaire - seuil), epargne = reste * partEpargne;
+  return {charges, fixes, besoins, commun, seuil, reste, epargne, plaisir: reste - epargne, loisirs, manque: Math.max(0, seuil - salaire)};
+}
+function renderSalaire(rec, at) {
+  const sal = +CFG.salaire || 0, p = CFG.epargnePart ?? 50, d = repartir(sal, p / 100, rec, at);
+  if (document.activeElement !== $('sal')) $('sal').value = sal ? String(sal).replace('.', ',') : '';
+  $('sal-ep').value = p; $('sal-ep-v').textContent = p + ' %';
+  const parts = [['Charges personnelles', '#ff6b6b', d.charges, eur0.format(d.fixes) + ' de prélèvements + ' + eur0.format(d.besoins) + ' de santé, transports et impôts'], ['Compte commun', '#4fd1a5', d.commun, 'loyer, courses, énergie et box, ta part ' + state.ccSplit + ' %']];
+  if (sal && !d.manque) parts.push(['À mettre de côté', '#7c8cff', d.epargne, p + ' % de ce qui reste'], ['Pour le plaisir', '#f5b544', d.plaisir, 'restos, sorties, achats, voyages']);
+  $('sal-stack').hidden = !sal || !!d.manque;
+  $('sal-stack').replaceChildren(...parts.map(([, c, v]) => el('i', {style: `display:block;flex:${v};background:${c}`})));
+  $('sal-list').replaceChildren(...parts.map(([n, c, v, s]) => catRow(n, c, s, eur0.format(v), sal ? pct(v, sal) : 'par mois')));
+  $('sal-seuil').textContent = !sal ? 'Entre ton salaire net pour voir ce qui reste. Charges et compte commun demandent ' + eur0.format(d.seuil) + ' par mois.'
+    : d.manque ? 'Il manque ' + eur0.format(d.manque) + ' : charges et compte commun demandent ' + eur0.format(d.seuil) + ' par mois. Rien à épargner ni pour le plaisir à ce niveau.'
+    : 'Tes dépenses plaisir actuelles sont de ' + eur0.format(d.loisirs) + ' par mois en moyenne, ' + (d.loisirs > d.plaisir ? 'soit ' + eur0.format(d.loisirs - d.plaisir) + ' de plus que cette enveloppe.' : 'elles tiennent dans cette enveloppe.');
+}
+let salT = 0;
+function viderSalaire() { clearTimeout(salT); $('sal').value = ''; $('sal-seuil').textContent = ''; $('sal-list').replaceChildren(); $('sal-stack').replaceChildren(); }
+function garderSalaire(delai = 400) {
+  clearTimeout(salT);
+  salT = setTimeout(() => { if (coffre.ouvert()) coffre.donnees({format: 'cap-donnees', version: 1, reglages: CFG, couverture: COUVERTURE, operations: RAW.map(({key, ...r}) => r)}).catch(() => alerte('Le salaire n\'a pas pu être enregistré.')); }, delai);
+}
 function renderBudget() {
   const rows = tx(); const rec = recurrents(rows); const at = anneeType(rows, rec);
   const fixe = at.reduce((s, r) => s + r.fixe, 0), variable = at.reduce((s, r) => s + r.variable, 0), mois = fixe + variable;
   $('bud-total').textContent = eur0.format(mois * 12);
   $('bud-sub').textContent = eur0.format(mois) + ' par mois en moyenne';
   const ft = CFG.revenuLibelle ? rows.filter(r => r.amount > 0 && r.label.includes(CFG.revenuLibelle)).pop() : null;
-  const rev = ft ? ft.amount : 0, maxv = Math.max(rev, mois);
+  const rev = CFG.salaire || (ft ? ft.amount : 0), maxv = Math.max(rev, mois);
   $('cmp').replaceChildren(
     el('div', {}, el('div', {class: 'lab'}, 'Revenus réguliers connus'), el('div', {class: 'b', style: `width:${Math.max(rev / maxv * 100, 22)}%;background:#4fd1a5`}, eur0.format(rev))),
     el('div', {}, el('div', {class: 'lab'}, 'Dépenses d\'une année type'), el('div', {class: 'b', style: `width:${mois / maxv * 100}%;background:#ff6b6b`}, eur0.format(mois))));
-  $('cmp-note').textContent = rev ? `${rev < mois ? 'Il manque' : 'Il reste'} ${eur0.format(Math.abs(mois - rev))} par mois, en comptant seulement ce revenu : ${ft.label} (${eur2.format(rev)}).` : 'Aucun revenu régulier repéré.';
+  $('cmp-note').textContent = rev ? `${rev < mois ? 'Il manque' : 'Il reste'} ${eur0.format(Math.abs(mois - rev))} par mois, en comptant seulement ${CFG.salaire ? 'ton salaire' : 'ce revenu : ' + ft.label} (${eur2.format(rev)}).` : 'Aucun revenu régulier repéré.';
   $('fv-stack').replaceChildren(el('i', {style: `display:block;flex:${fixe};background:#7c8cff`}), el('i', {style: `display:block;flex:${variable};background:#f5b544`}));
   $('fv-mini').replaceChildren(el('div', {}, el('i', {style: 'background:#7c8cff'}), el('span', {}, 'Fixes ' + eur0.format(fixe)), el('span', {}, pct(fixe, mois))), el('div', {}, el('i', {style: 'background:#f5b544'}), el('span', {}, 'Variables ' + eur0.format(variable)), el('span', {}, pct(variable, mois))));
   const items = at.map(r => ({name: r.cat, value: r.mensuel * 12, color: COLORS[r.cat] || '#9ca3af', r}));
   donut($('donut-bud'), groupTop(items, 6), 'Par an', eur0.format(mois * 12)); mini($('bud-mini'), items, mois * 12);
   fold($('bud-list'), 'bud', items.map(i => catRow(i.name, i.color, [i.r.fixe > 0.5 ? eur0.format(i.r.fixe) + ' fixes' : '', i.r.variable > 0.5 ? eur0.format(i.r.variable) + ' variables' : ''].filter(Boolean).join(' + ') + ' / mois', eur0.format(i.value), 'par an', null, i.value / items[0].value * 100)));
+  renderSalaire(rec, at);
   // compte commun
   const part = state.ccSplit / 100;
-  const courses = (at.find(r => r.cat === 'Courses') || {mensuel: 0}).mensuel;
-  const box = rec.filter(r => r.label === CFG.commun.box).sort((a, b) => b.montant - a.montant)[0];
-  const energie = rec.find(r => r.label === CFG.commun.energie), loyer = rec.find(r => r.type === 'Loyer');
+  const {box, energie, loyer, courses} = lignesCommunes(rec, at);
   const lines = [{name: 'Courses', foyer: courses / 0.5, color: COLORS['Courses']}, {name: 'Box internet', foyer: box ? box.montant : 0, color: COLORS['Téléphonie & internet']}, {name: 'Énergie', foyer: energie ? energie.montant : 0, color: COLORS['Logement & énergie']}];
   if (state.ccLoyer) lines.push({name: 'Loyer', foyer: loyer ? loyer.montant / 0.5 : 0, color: '#2f9e7a'});
   const foyer = lines.reduce((s, l) => s + l.foyer, 0);
@@ -340,6 +388,9 @@ addEventListener('hashchange', fromHash);
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 $('search').addEventListener('input', e => { state.search = e.target.value; renderOperations(); });
 $('cc-split').addEventListener('input', e => { state.ccSplit = +e.target.value; save(); renderBudget(); });
+$('sal').addEventListener('input', e => { const v = parseFloat(e.target.value.replace(/[\s\u202f\u00a0€]/g, '').replace(',', '.')); CFG.salaire = v > 0 && v < 1e6 ? r2(v) : 0; garderSalaire(); renderBudget(); });
+for (const i of ['sal', 'sal-ep']) $(i).addEventListener('change', () => garderSalaire(0));
+$('sal-ep').addEventListener('input', e => { CFG.epargnePart = +e.target.value; garderSalaire(); renderBudget(); });
 $('cc-loyer').addEventListener('click', () => { state.ccLoyer = !state.ccLoyer; save(); renderBudget(); });
 // ---------- Verrou, import et sauvegarde ----------
 let toastT;
@@ -356,7 +407,7 @@ function demarrer({donnees, corrections}) {
   if (VIEWS.includes(location.hash.slice(1))) fromHash(); else render();
 }
 function verrouiller() {
-  coffre.fermer(); closeSheet(); RAW = []; overrides = {}; CFG = {}; state.search = ''; state.opFilter = 'depenses';
+  coffre.fermer(); viderSalaire(); closeSheet(); RAW = []; overrides = {}; CFG = {}; state.search = ''; state.opFilter = 'depenses';
   for (const n of ['hero-total', 'cat-list', 'habits', 'soldes', 'calendar', 'bud-list', 'cc-list', 'ops', 'rules', 'verifier']) $(n).replaceChildren();
   porte('verrou');
 }
@@ -393,7 +444,7 @@ $('g-ouvrir').addEventListener('click', ouvrir);
 for (const i of ['g-code1', 'g-code2']) $(i).addEventListener('input', () => $('g-err1').textContent = '');
 $('g-code').addEventListener('keydown', e => { if (e.key === 'Enter') ouvrir(); });
 $('g-oubli').addEventListener('click', () => $('g-oubli-conf').hidden = false);
-const toutEffacer = async () => { await coffre.effacer(); RAW = []; overrides = {}; localStorage.removeItem('depenses-ui'); porte('importer'); };
+const toutEffacer = async () => { await coffre.effacer(); viderSalaire(); CFG = {}; RAW = []; overrides = {}; localStorage.removeItem('depenses-ui'); porte('importer'); };
 $('g-effacer').addEventListener('click', toutEffacer);
 
 // Un second appui confirme les actions qui effacent.
@@ -407,11 +458,11 @@ $('verrouiller').addEventListener('click', verrouiller);
 $('maj').addEventListener('click', () => $('maj-fichier').click());
 $('maj-fichier').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { const n = await lire(f); const {ajout, pack} = fusionner(n.donnees); await coffre.donnees(pack); if (n.corrections) { overrides = {...overrides, ...n.corrections}; await coffre.corrections(overrides); } preparer(pack); textes(); render(); alerte(ajout ? ajout + ' opérations ajoutées.' : 'Aucune nouvelle opération.'); }
+  try { const n = await lire(f); const {ajout, pack} = fusionner(n.donnees); await coffre.donnees(pack); if (n.corrections) overrides = {...overrides, ...n.corrections}; await coffre.corrections(overrides); preparer(pack); textes(); render(); alerte(ajout ? ajout + ' opérations ajoutées.' : 'Aucune nouvelle opération.'); }
   catch (x) { alerte(x.message || 'La mise à jour a échoué.'); }
 });
 $('exporter').addEventListener('click', async () => {
-  const contenu = JSON.stringify({format: 'cap-donnees', version: 1, reglages: CFG, operations: RAW.map(({key, ...r}) => r), corrections: overrides});
+  const contenu = JSON.stringify({format: 'cap-donnees', version: 1, reglages: CFG, couverture: COUVERTURE, operations: RAW.map(({key, ...r}) => r), corrections: overrides});
   const f = new File([contenu], 'donnees-' + FIN + '.json', {type: 'application/json'});
   if (navigator.canShare?.({files: [f]})) { try { await navigator.share({files: [f]}); } catch (e) { if (e.name !== 'AbortError') alerte('Le partage a échoué.'); } return; }
   const a = el('a', {href: URL.createObjectURL(f), download: f.name}); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);

@@ -201,6 +201,16 @@ ul{padding-left:1.1em;margin:4px 0}
     <div class="top"><h1>Budget <span data-an="1"></span></h1><span class="badge">année type</span></div>
     <div class="big" id="bud-total">…</div>
     <div class="sub" id="bud-sub"></div>
+    <h2>Répartir mon salaire <small>par mois</small></h2>
+    <div class="card">
+      <label for="sal" class="note" style="display:block;margin-top:0">Salaire net versé chaque mois, en euros</label>
+      <input class="search" id="sal" type="text" inputmode="decimal" autocomplete="off" placeholder="0" style="margin-top:6px;font:800 24px var(--num)">
+      <div class="stack" id="sal-stack" hidden></div>
+      <div class="list" id="sal-list"></div>
+      <label for="sal-ep" class="note" style="display:block">Part du reste à mettre de côté : <b id="sal-ep-v" style="color:var(--ink)">50 %</b></label>
+      <input class="range" type="range" id="sal-ep" min="0" max="100" step="5" value="50">
+      <p class="note" id="sal-seuil" style="margin-top:0"></p>
+    </div>
     <h2>Revenus face aux dépenses <small>par mois</small></h2>
     <div class="card"><div class="cmp" id="cmp"></div><p class="note" id="cmp-note"></p></div>
     <h2>Fixes et variables</h2>
