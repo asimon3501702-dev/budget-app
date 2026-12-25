@@ -187,6 +187,16 @@ ul{padding-left:1.1em;margin:4px 0}
     <h2>À avoir au 1er du mois</h2>
     <div class="list" id="soldes" style="gap:10px"></div>
     <p class="note">Prélèvements automatiques et loyer seulement, sans marge de sécurité. Tes dépenses par carte sont dans Dépenses et Budget.</p>
+    <h2>Dépenses communes <small>appartement</small></h2>
+    <div class="card">
+      <div class="grid2"><div class="stat"><div class="l">Ta part par mois</div><div class="v" id="com-total">…</div></div><div class="stat"><div class="l">Prélevé sur tes comptes</div><div class="v" id="com-paye">…</div></div></div>
+      <p class="note" id="com-autre" style="margin-left:0"></p>
+      <div class="list" id="com-list" style="margin-top:8px"></div>
+      <button class="btn" id="com-edit" style="width:100%;margin-top:12px">Modifier la liste</button>
+      <div class="l" style="font-weight:600;margin-top:18px">En plus, variable</div>
+      <div class="list" id="com-var"></div>
+      <p class="note">Achats variables : montants payés en entier, sans partage. Le pourcentage de ta part se règle dans Budget, « Compte commun ». Pour ajouter un achat, touche-le dans Opérations puis « Dépense commune ».</p>
+    </div>
     <h2>Calendrier <small id="cal-sel">touche un jour</small></h2>
     <div class="card">
       <div class="calgrid" id="calgrid"></div>
