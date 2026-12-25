@@ -30,7 +30,7 @@ let RAW = [];
 let overrides = {};
 let state = {view: 'accueil', bank: '', period: 'annee', search: '', opFilter: 'depenses', ccSplit: 50, ccLoyer: false, calDay: 0};
 
-const tx = () => RAW.map(r => { const o = overrides[r.key]; if (!o) return r; return o === '__interne' ? {...r, kind: 'Interne', cat: 'Virements entre mes comptes', rec: ''} : {...r, kind: 'Dépense', cat: o}; });
+const tx = () => RAW.map(r => { const o = overrides[r.key]; if (!o) return r; return o === '__interne' ? {...r, kind: 'Interne', cat: 'Virements entre mes comptes', rec: ''} : {...r, kind: 'Dépense', cat: o.cat || o, rec: o.unique ? '' : r.rec}; });
 
 // ---------- Calculs ----------
 function recurrents(rows) {
@@ -232,14 +232,12 @@ function renderRecurrent() {
   const tot = mensuels.reduce((s, r) => s + r.montant, 0);
   $('rec-total').textContent = eur0.format(tot);
   $('rec-sub').textContent = mensuels.length + ' prélèvements par mois · ' + eur0.format(tot * 12) + ' par an';
-  const variable = anneeType(rows, rec).reduce((s, r) => s + r.variable, 0);
   $('soldes').replaceChildren(...BANKS.map(b => {
-    const p = mensuels.filter(r => r.bank === b).reduce((s, r) => s + r.montant, 0), carte = b === CFG.banquePrincipale ? variable : 0;
+    const p = mensuels.filter(r => r.bank === b).reduce((s, r) => s + r.montant, 0), n = mensuels.filter(r => r.bank === b).length;
     const card = el('div', {class: 'card', style: 'padding:14px 16px'});
     card.append(el('div', {style: 'display:flex;justify-content:space-between;align-items:center;gap:10px'},
-      el('div', {style: 'display:flex;gap:12px;align-items:center'}, el('span', {class: 'ico', style: 'background:' + BANK_COLORS[b]}, initials(b)), el('div', {}, el('div', {style: 'font-weight:600'}, b), el('div', {class: 'note', style: 'margin:0'}, mensuels.filter(r => r.bank === b).length + ' prélèvements' + (carte ? ' + carte' : '')))),
-      el('div', {class: 'num', style: 'font-size:22px;font-weight:800'}, eur0.format(p + carte))));
-    if (carte) card.append(el('div', {class: 'stack', style: 'margin-bottom:0'}, el('i', {style: `display:block;flex:${p};background:${BANK_COLORS[b]}`}), el('i', {style: `display:block;flex:${carte};background:#3a3f4b`})), el('div', {class: 'note', style: 'margin-top:6px'}, eur2.format(p) + ' de prélèvements · ' + eur0.format(carte) + ' de dépenses carte en moyenne'));
+      el('div', {style: 'display:flex;gap:12px;align-items:center'}, el('span', {class: 'ico', style: 'background:' + BANK_COLORS[b]}, initials(b)), el('div', {}, el('div', {style: 'font-weight:600'}, b), el('div', {class: 'note', style: 'margin:0'}, n + (n > 1 ? ' prélèvements' : ' prélèvement')))),
+      el('div', {class: 'num', style: 'font-size:22px;font-weight:800'}, eur0.format(p))));
     return card;
   }));
   // calendrier
@@ -366,13 +364,20 @@ function openSheet(r) {
   $('sheet-sub').textContent = eur2.format(r.amount) + ' · ' + r.date.split('-').reverse().join('/') + ' · ' + r.bank;
   const opts = SPEND_CATS.map(c => el('button', {class: 'chip', 'aria-pressed': String(r.kind === 'Dépense' && r.cat === c), onclick: () => setCat(c)}, c));
   opts.push(el('button', {class: 'chip', 'aria-pressed': String(r.kind === 'Interne'), onclick: () => setCat('__interne')}, 'Virement interne (exclure)'));
+  if (r.kind === 'Dépense' && r.rec) opts.unshift(el('button', {class: 'chip', style: 'color:var(--warn)', onclick: () => ponctuel(r)}, 'Achat ponctuel, pas un abonnement'));
   if (overrides[r.key]) opts.push(el('button', {class: 'chip', onclick: () => setCat(null)}, 'Revenir au classement d\'origine'));
   $('sheet-opts').replaceChildren(...opts); $('sheet').classList.add('open'); $('sheet-close').focus();
 }
 function closeSheet() { $('sheet').classList.remove('open'); sheetRow = null; }
+// Retire une dépense des récurrents et laisse la fiche ouverte pour choisir la catégorie.
+function ponctuel(r) {
+  overrides[r.key] = {cat: r.cat, unique: true};
+  coffre.corrections(overrides).catch(() => alerte('La correction n\'a pas pu être enregistrée.'));
+  render(); openSheet(tx().find(x => x.key === r.key)); alerte('Retiré des récurrents.');
+}
 function setCat(c) {
   if (!sheetRow) return;
-  if (c === null) delete overrides[sheetRow.key]; else overrides[sheetRow.key] = c;
+  if (c === null) delete overrides[sheetRow.key]; else overrides[sheetRow.key] = c !== '__interne' && overrides[sheetRow.key]?.unique ? {cat: c, unique: true} : c;
   coffre.corrections(overrides).catch(() => alerte('La correction n\'a pas pu être enregistrée.'));
   closeSheet(); render();
 }
@@ -480,7 +485,11 @@ let cache = 0;
 document.addEventListener('visibilitychange', () => { if (document.hidden) cache = Date.now(); else if (cache && coffre.ouvert() && Date.now() - cache > 60000) verrouiller(); });
 
 try { Object.assign(state, JSON.parse(localStorage.getItem('depenses-ui') || '{}')); } catch (e) {}
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // Nouvelle version installée : recharge seulement si l'app est encore verrouillée et qu'aucun code n'est saisi.
+  if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!coffre.ouvert() && !$('g-verrou').hidden && !$('g-code').value && !$('g-ouvrir').disabled) location.reload(); }, {once: true});
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 const installee = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const mobile = /iPhone|iPad|Android/.test(navigator.userAgent);
 coffre.existe().then(oui => porte(oui ? 'verrou' : mobile && !installee ? 'installer' : 'importer')).catch(() => { porte('importer'); $('g-err1').textContent = 'Le stockage est bloqué. Quitte la navigation privée.'; });
