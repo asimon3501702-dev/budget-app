@@ -88,7 +88,8 @@ function fusionner(nouveau) {
   }
   for (const [k, r] of m) if (perime(r)) m.delete(k);
   const operations = [...m.values()].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0), ajout = operations.filter(r => !avant.has(r.key)).length;
-  return {ajout, pack: {format: 'cap-donnees', version: 1, reglages: {...CFG, ...nouveau.reglages}, couverture, operations: operations.map(({key, ...r}, i) => ({...r, id: i + 1}))}};
+  const ancien = new Map(RAW.map(r => [r.key, r])), corrige = operations.filter(r => { const a = ancien.get(r.key); return a && (a.kind !== r.kind || a.cat !== r.cat || a.rec !== r.rec); }).length;
+  return {ajout, corrige, pack: {format: 'cap-donnees', version: 1, reglages: {...CFG, ...nouveau.reglages}, couverture, operations: operations.map(({key, ...r}, i) => ({...r, id: i + 1}))}};
 }
 function preparer(pack) {
   CFG = Object.assign({tarifs: {}, banques: [], notes: {}, regles: [], aVerifier: [], commun: {}, variablesMois: 12, variablesDepuis: '', revenuLibelle: ''}, pack.reglages);
@@ -497,7 +498,7 @@ $('verrouiller').addEventListener('click', verrouiller);
 $('maj').addEventListener('click', () => $('maj-fichier').click());
 $('maj-fichier').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { const n = await lire(f); const {ajout, pack} = fusionner(n.donnees); await coffre.donnees(pack); if (n.corrections) overrides = {...overrides, ...n.corrections}; await coffre.corrections(overrides); preparer(pack); textes(); render(); alerte(ajout ? ajout + ' opérations ajoutées.' : 'Aucune nouvelle opération.'); }
+  try { const n = await lire(f); const {ajout, corrige, pack} = fusionner(n.donnees); await coffre.donnees(pack); if (n.corrections) overrides = {...overrides, ...n.corrections}; await coffre.corrections(overrides); preparer(pack); textes(); render(); alerte([ajout && ajout + (ajout > 1 ? ' opérations ajoutées.' : ' opération ajoutée.'), corrige && corrige + (corrige > 1 ? ' opérations reclassées.' : ' opération reclassée.')].filter(Boolean).join(' ') || 'Aucune nouvelle opération.'); }
   catch (x) { alerte(x.message || 'La mise à jour a échoué.'); }
 });
 $('exporter').addEventListener('click', async () => {
