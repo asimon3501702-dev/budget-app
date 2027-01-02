@@ -35,14 +35,19 @@ let RAW = [];
 let overrides = {};
 let state = {view: 'objectif', bank: '', period: 'annee', search: '', opFilter: 'depenses', ccSplit: 50, ccLoyer: false, calDay: 0};
 
-const tx = () => RAW.map(r => { const o = overrides[r.key]; if (!o) return r; return o === '__interne' ? {...r, kind: 'Interne', cat: 'Virements entre mes comptes', rec: ''} : {...r, kind: 'Dépense', cat: o.cat || o, rec: o.unique ? '' : r.rec}; });
+// Prélèvement arrêté par l'utilisateur : plus prévu ni récurrent, mais les vrais paiements restent dans l'historique.
+// Un vrai paiement daté d'après l'arrêt le fait réapparaître.
+const cleRec = r => r.bank + ' · ' + r.label;
+const estArrete = cle => { const d = CFG.arretes?.[cle]; return !!d && !RAW.some(r => !r.prevu && r.kind === 'Dépense' && r.date > d && cleRec(r) === cle); };
+const tx = () => RAW.filter(r => !(r.prevu && estArrete(cleRec(r)))).map(r => { const o = overrides[r.key]; if (!o) return r; return o === '__interne' ? {...r, kind: 'Interne', cat: 'Virements entre mes comptes', rec: ''} : {...r, kind: 'Dépense', cat: o.cat || o, rec: o.unique ? '' : r.rec}; });
 
 // ---------- Calculs ----------
 function recurrents(rows) {
   const g = new Map();
-  for (const r of rows.filter(r => r.kind === 'Dépense' && r.rec)) { const k = r.bank + ' · ' + r.label; (g.get(k) || g.set(k, []).get(k)).push(r); }
+  for (const r of rows.filter(r => r.kind === 'Dépense' && r.rec)) { const k = cleRec(r); (g.get(k) || g.set(k, []).get(k)).push(r); }
   const out = [];
   for (const [cle, list] of g) {
+    if (estArrete(cle)) continue;
     const f = list[0]; let keep = list;
     // Dernière échéance de chaque prélèvement : 26 jours glissants, pour garder deux contrats au même nom.
     if (f.rec !== 'Abonnement annuel') { const jours = d => Date.parse(d) / 864e5, fin = Math.max(...list.map(r => jours(r.date))); keep = list.filter(r => fin - jours(r.date) < 26); }
@@ -477,6 +482,9 @@ function openSheet(r) {
   opts.push(el('button', {class: 'chip', 'aria-pressed': String(r.kind === 'Interne'), onclick: () => setCat('__interne')}, 'Virement interne (exclure)'));
   if (r.kind === 'Dépense' && !r.rec && r.cat !== 'Courses') opts.unshift(el('button', {class: 'chip', style: 'color:var(--acc2)', onclick: () => { CFG.partageOps = {...CFG.partageOps, [r.key]: !maisonCommun(r)}; garderSalaire(0); closeSheet(); render(); alerte(maisonCommun(r) ? 'Ajoutée aux dépenses communes.' : 'Retirée des dépenses communes.'); }}, maisonCommun(r) ? 'Retirer des dépenses communes' : 'Dépense commune'));
   if (r.kind === 'Dépense' && r.rec) opts.unshift(el('button', {class: 'chip', style: 'color:var(--warn)', onclick: () => ponctuel(r)}, 'Achat ponctuel, pas un abonnement'));
+  const cle = cleRec(r), arrete = estArrete(cle);
+  // Deux contrats au même nom partagent la même clé : on ne propose pas l'arrêt, il couperait les deux.
+  if (r.kind === 'Dépense' && r.rec && (arrete || recurrents(tx()).filter(x => x.cle === cle).length === 1)) opts.unshift(el('button', {class: 'chip', style: 'color:var(--warn)', onclick: () => arreter(cle, !arrete)}, arrete ? 'Abonnement repris' : 'Abonnement arrêté'));
   if (overrides[r.key]) opts.push(el('button', {class: 'chip', onclick: () => setCat(null)}, 'Revenir au classement d\'origine'));
   $('sheet-opts').replaceChildren(...opts); $('sheet').classList.add('open'); $('sheet-close').focus();
 }
@@ -486,6 +494,10 @@ function ponctuel(r) {
   overrides[r.key] = {cat: r.cat, unique: true};
   coffre.corrections(overrides).catch(() => alerte('La correction n\'a pas pu être enregistrée.'));
   render(); openSheet(tx().find(x => x.key === r.key)); alerte('Retiré des récurrents.');
+}
+function arreter(cle, oui) {
+  CFG.arretes = {...CFG.arretes}; if (oui) CFG.arretes[cle] = isoJour(); else delete CFG.arretes[cle];
+  garderSalaire(0); closeSheet(); render(); alerte(oui ? 'Arrêté : il n\'est plus compté dans les prévisions.' : 'De nouveau compté chaque mois.');
 }
 function setCat(c) {
   if (!sheetRow) return;
