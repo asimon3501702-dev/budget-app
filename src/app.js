@@ -25,12 +25,15 @@ const r2 = v => Math.round(v * 100) / 100;
 const pct = (v, t) => (Math.round(v / (t || 1) * 1000) / 10).toString().replace('.', ',') + ' %';
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) { if (k === 'class') e.className = props[k]; else if (k === 'style') e.style.cssText = props[k]; else if (k.startsWith('on')) e.addEventListener(k.slice(2), props[k]); else e.setAttribute(k, props[k]); } for (const c of kids) if (c != null) e.append(c); return e; };
 const svgEl = (tag, attrs = {}) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+const nombre = t => { const n = t.replace(/[\s\u202f\u00a0€]/g, '').replace(',', '.'); return /^\d+(\.\d*)?$/.test(n) ? parseFloat(n) : NaN; };
+const isoJour = (t = new Date()) => t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
+const dateLongue = d => (+d.slice(8) === 1 ? '1er' : +d.slice(8)) + ' ' + MOIS[+d.slice(5, 7) - 1] + ' ' + d.slice(0, 4);
 const initials = s => s.replace(/[^A-Za-zÀ-ÿ0-9 ]/g, ' ').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '•';
 const dateFr = d => { const [y, m, j] = d.split('-'); return +j + ' ' + MOIS[+m - 1]; };
 
 let RAW = [];
 let overrides = {};
-let state = {view: 'accueil', bank: '', period: 'annee', search: '', opFilter: 'depenses', ccSplit: 50, ccLoyer: false, calDay: 0};
+let state = {view: 'objectif', bank: '', period: 'annee', search: '', opFilter: 'depenses', ccSplit: 50, ccLoyer: false, calDay: 0};
 
 const tx = () => RAW.map(r => { const o = overrides[r.key]; if (!o) return r; return o === '__interne' ? {...r, kind: 'Interne', cat: 'Virements entre mes comptes', rec: ''} : {...r, kind: 'Dépense', cat: o.cat || o, rec: o.unique ? '' : r.rec}; });
 
@@ -186,6 +189,88 @@ const catRow = (name, color, sub, value, extra, onclick, pbar) => el('button', {
   el('span', {class: 'ico', style: 'background:' + color}, initials(name)),
   el('span', {}, el('span', {class: 't'}, name), el('span', {class: 's'}, sub), pbar != null ? el('div', {class: 'pbar'}, el('i', {style: `width:${pbar}%;background:${color}`})) : null),
   el('span', {class: 'r'}, value, extra ? el('small', {}, extra) : null));
+
+// ---------- Objectif d'investissement ----------
+// Tout vient de CFG.objectif, saisi sur le téléphone et gardé dans le coffre. Aucun montant ici.
+const rangMois = d => +d.slice(0, 4) * 12 + +d.slice(5, 7) - 1;
+const nomMois = i => MOIS_LONG[i % 12];
+function suiviObjectif(o, rows, auj) {
+  const m0 = rangMois(o.depuis), m1 = rangMois(o.echeance) - (o.echeance.slice(8) === '01' ? 1 : 0), m = rangMois(auj);
+  const auto = rows.filter(r => r.kind === 'Épargne' && r.cat === 'Investissements' && !r.prevu && r.date > o.depuis).map(r => ({date: r.date, montant: -r.amount}));
+  // Une saisie manuelle s'efface dès qu'un vrai relevé du même compte couvre sa date : pas de double compte.
+  const manuels = (o.versements || []).map(v => ({...v, remplace: COUVERTURE.some(c => c.bank === v.banque && v.date >= c.du && v.date <= c.au)}));
+  const comptes = [...auto, ...manuels.filter(v => !v.remplace && v.date > o.depuis)];
+  const cumul = test => r2(comptes.filter(v => test(v.date)).reduce((s, v) => s + v.montant, o.depart));
+  const verse = cumul(() => true), debutMois = cumul(d => rangMois(d) < m), restants = Math.max(0, m1 - m + 1);
+  const attendu = i => r2(o.depart + (o.cible - o.depart) * Math.min(1, Math.max(0, (i - m0 + 1) / (m1 - m0 + 1))));
+  const effort = restants ? Math.ceil(Math.max(0, o.cible - debutMois) / restants - 1e-6) : 0;
+  const reperes = []; for (let i = m0; i <= m1; i++) if (i % 3 === 2 || i === m1) reperes.push({i, montant: attendu(i)});
+  const parMois = new Map(); for (const v of comptes) { const k = rangMois(v.date); parMois.set(k, (parMois.get(k) || 0) + v.montant); }
+  return {m0, m1, m, verse, ceMois: r2(verse - debutMois), restants, effort, encore: Math.max(0, r2(Math.min(effort - (verse - debutMois), o.cible - verse))), attendu, reperes, manuels, parMois, cumul};
+}
+// Dernier jour connu du compte principal : avant lui, l'absence de versement est réelle ; après, on ne sait pas.
+const finReleve = () => COUVERTURE.filter(c => c.bank === CFG.banquePrincipale).reduce((m, c) => c.au > m ? c.au : m, RAW.reduce((m, r) => r.bank === CFG.banquePrincipale && !r.prevu && r.date > m ? r.date : m, ''));
+function statutObjectif(o, s) {
+  if (s.verse >= o.cible) return ['', 'Objectif atteint', ''];
+  if (!s.restants) return ['up', 'Échéance passée', 'Il manque ' + eur0.format(o.cible - s.verse) + '.'];
+  const avance = r2(s.verse - s.attendu(s.m)), retard = r2(s.attendu(s.m - 1) - s.verse);
+  if (avance >= 1) return ['', eur0.format(avance) + ' d\'avance', 'Le rythme prévu pour fin ' + nomMois(s.m) + ' est déjà dépassé.'];
+  if (retard < 1) return ['', 'Dans le rythme', 'Rythme prévu : ' + eur0.format(s.attendu(s.m)) + ' versés à fin ' + nomMois(s.m) + '.'];
+  const fin = finReleve(), veille = isoJour(new Date(Math.floor(s.m / 12), s.m % 12, 0));
+  return fin < veille
+    ? ['att', eur0.format(retard) + ' de retard, à confirmer', 'Ton relevé ' + SHORT[CFG.banquePrincipale] + ' s\'arrête ' + (fin ? 'au ' + dateLongue(fin) : 'avant le départ') + '. Importe la suite avant de conclure.']
+    : ['up', eur0.format(retard) + ' de retard', 'Par rapport au rythme prévu à fin ' + nomMois(s.m + 11) + '. Si un variable doit encore tomber, attends-le avant de conclure.'];
+}
+function renderObjectif() {
+  const o = CFG.objectif, edition = !o || state.objEdit;
+  if (edition && $('obj-form').hidden) remplirObjectif(o);
+  $('obj-form').hidden = !edition; $('obj-suivi').hidden = edition; $('obj-annuler').hidden = !o; $('obj-fin').hidden = !o;
+  if (!o) return;
+  $('obj-fin').textContent = 'pour le ' + dateLongue(o.echeance);
+  if (edition) return;
+  const s = suiviObjectif(o, tx(), isoJour()), part = Math.max(0, Math.min(100, s.verse / o.cible * 100));
+  $('obj-verse').textContent = eur0.format(s.verse);
+  $('obj-sub').textContent = 'versés sur ' + eur0.format(o.cible) + ' · ' + pct(s.verse, o.cible);
+  $('obj-jauge').firstElementChild.style.width = part + '%'; $('obj-jauge').setAttribute('aria-label', Math.round(part) + ' % de l\'objectif');
+  const [classe, titre, note] = statutObjectif(o, s);
+  $('obj-statut').className = 'delta ' + classe; $('obj-statut').textContent = titre; $('obj-statut-note').textContent = note;
+  // effort du mois
+  $('obj-mois-titre').textContent = 'À investir en ' + nomMois(s.m);
+  $('obj-encore').textContent = eur0.format(s.encore); $('obj-ce-mois').textContent = eur0.format(s.ceMois);
+  $('obj-calcul').textContent = s.verse >= o.cible || !s.restants ? '' : 'Effort du mois : ' + eur0.format(s.effort) + '. C\'est ce qui restait à verser au début du mois, divisé par ' + s.restants + ' mois, sans compter sur aucun rendement.';
+  // repères
+  $('obj-reperes').replaceChildren(...s.reperes.map(r => {
+    const ok = s.verse >= r.montant, passe = r.i < s.m, l = catRow('Fin ' + nomMois(r.i) + ' ' + Math.floor(r.i / 12), '', ok ? 'atteint' : passe ? 'date passée, il manque ' + eur0.format(r.montant - s.verse) : 'encore ' + eur0.format(r.montant - s.verse) + ' à verser', eur0.format(r.montant));
+    const i = l.querySelector('.ico'); i.textContent = ok ? '✓' : passe ? '!' : 'T' + (Math.floor(r.i % 12 / 3) + 1); i.style.background = ok ? 'var(--acc2)' : passe ? 'var(--bad)' : '#8a909c'; return l;
+  }));
+  // valeur de marché, sans effet sur l'avancement
+  const connue = o.valeur != null, ecart = connue ? r2(o.valeur - s.cumul(d => d <= o.valeurDate)) : 0;
+  $('val-montant').textContent = connue ? eur0.format(o.valeur) : 'à saisir';
+  $('val-ecart').textContent = connue ? (ecart > 0 ? '+' : '') + eur0.format(ecart) : '–';
+  $('val-note').textContent = (connue ? 'Valeur saisie le ' + dateLongue(o.valeurDate) + '. ' : '') + 'Elle ne change ni ton avancement ni l\'effort du mois.';
+  // versements
+  const lignes = [...s.parMois].filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[0] - a[0]).map(([i, v]) => { const l = catRow(nomMois(i) + ' ' + Math.floor(i / 12), '#4fd1a5', 'achats moins ventes', eur2.format(v)); l.querySelector('.t').style.textTransform = 'capitalize'; return l; });
+  const saisies = s.manuels.slice().sort((a, b) => a.date < b.date ? 1 : -1).map(v => catRow('Saisi le ' + dateFr(v.date), '#7c8cff', (SHORT[v.banque] || 'Autre compte') + (v.remplace ? ' · remplacé par le relevé' : v.date > o.depuis ? '' : ' · avant le départ, non compté'), eur2.format(v.montant), state.versSur === v.id ? 'confirmer ?' : 'retirer', () => retirerVersement(v.id)));
+  $('obj-versements').replaceChildren(...(lignes.length + saisies.length ? [...lignes, ...saisies] : [el('p', {class: 'note'}, 'Aucun versement depuis le ' + dateLongue(o.depuis) + '.')]));
+  const fin = finReleve();
+  $('obj-source').textContent = 'Tes investissements sont lus dans tes relevés' + (fin ? ', importés jusqu\'au ' + dateLongue(fin) + ' pour ' + SHORT[CFG.banquePrincipale] : '') + '. Une saisie à la main compte en attendant, puis le relevé la remplace.';
+}
+function remplirObjectif(o) {
+  const fr = v => v == null ? '' : String(v).replace('.', ',');
+  $('obj-depart').value = fr(o?.depart); $('obj-cible').value = fr(o?.cible);
+  $('obj-depuis').value = o?.depuis || isoJour(); $('obj-echeance').value = o?.echeance || new Date().getFullYear() + 1 + '-01-01'; $('obj-err').textContent = '';
+}
+function retirerVersement(id) {
+  if (state.versSur !== id) { state.versSur = id; return renderObjectif(); }
+  state.versSur = 0; CFG.objectif = {...CFG.objectif, versements: CFG.objectif.versements.filter(v => v.id !== id)}; garderSalaire(0); renderObjectif(); alerte('Versement retiré.');
+}
+function fermerVersement() { $('vers-form').hidden = true; $('vers-ouvrir').hidden = false; $('vers-montant').value = ''; $('vers-err').textContent = ''; }
+function viderObjectif() {
+  fermerVersement(); state.objEdit = false; state.versSur = 0; $('obj-form').hidden = $('obj-suivi').hidden = $('obj-fin').hidden = true;
+  for (const i of ['obj-depart', 'obj-cible', 'obj-depuis', 'obj-echeance', 'val-saisie', 'vers-date']) $(i).value = '';
+  for (const i of ['obj-verse', 'obj-sub', 'obj-statut', 'obj-statut-note', 'obj-encore', 'obj-ce-mois', 'obj-calcul', 'obj-reperes', 'val-montant', 'val-ecart', 'val-note', 'obj-versements', 'obj-source', 'obj-fin', 'vers-banque']) $(i).replaceChildren();
+  $('obj-jauge').removeAttribute('aria-label'); $('obj-jauge').firstElementChild.style.width = 0;
+}
 
 // ---------- Vues ----------
 function renderAccueil() {
@@ -413,12 +498,12 @@ $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSh
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
 // ---------- Navigation et état ----------
-const VIEWS = ['accueil', 'recurrent', 'budget', 'operations', 'reglages'];
+const VIEWS = ['objectif', 'accueil', 'recurrent', 'budget', 'operations', 'reglages'];
 function render() {
   if (!RAW.length) return;
   for (const s of document.querySelectorAll('[data-view]')) s.hidden = s.id !== 'v-' + state.view;
   for (const t of document.querySelectorAll('.tab')) { if (t.dataset.tab === state.view) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); }
-  ({accueil: renderAccueil, recurrent: renderRecurrent, budget: renderBudget, operations: renderOperations, reglages: renderReglages})[state.view]();
+  ({objectif: renderObjectif, accueil: renderAccueil, recurrent: renderRecurrent, budget: renderBudget, operations: renderOperations, reglages: renderReglages})[state.view]();
 }
 function fromHash() { const h = location.hash.slice(1); if (VIEWS.includes(h)) state.view = h; render(); window.scrollTo(0, 0); }
 function save() { try { localStorage.setItem('depenses-ui', JSON.stringify({bank: state.bank, period: state.period, ccSplit: state.ccSplit, ccLoyer: state.ccLoyer})); } catch (e) {} }
@@ -427,10 +512,38 @@ addEventListener('hashchange', fromHash);
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 $('search').addEventListener('input', e => { state.search = e.target.value; renderOperations(); });
 $('cc-split').addEventListener('input', e => { state.ccSplit = +e.target.value; save(); renderBudget(); });
-for (const [id, cle] of [['sal', 'salaire'], ['sal-var', 'variableMois']]) $(id).addEventListener('input', e => { const v = parseFloat(e.target.value.replace(/[\s\u202f\u00a0€]/g, '').replace(',', '.')); CFG[cle] = v > 0 && v < 1e6 ? r2(v) : 0; garderSalaire(); renderBudget(); });
+for (const [id, cle] of [['sal', 'salaire'], ['sal-var', 'variableMois']]) $(id).addEventListener('input', e => { const v = nombre(e.target.value); CFG[cle] = v > 0 && v < 1e6 ? r2(v) : 0; garderSalaire(); renderBudget(); });
 for (const [id, cle] of [['sal-ep', 'epargnePart'], ['sal-epv', 'epargneVariable']]) $(id).addEventListener('input', e => { CFG[cle] = +e.target.value; garderSalaire(); renderBudget(); });
 for (const i of ['sal', 'sal-var', 'sal-ep', 'sal-epv']) $(i).addEventListener('change', () => garderSalaire(0));
 $('cc-loyer').addEventListener('click', () => { state.ccLoyer = !state.ccLoyer; save(); renderBudget(); });
+// objectif
+const JOUR = /^\d{4}-\d{2}-\d{2}$/;
+$('obj-ok').addEventListener('click', () => {
+  const depart = nombre($('obj-depart').value), cible = nombre($('obj-cible').value), depuis = $('obj-depuis').value, echeance = $('obj-echeance').value;
+  const faute = !(depart >= 0) ? 'Indique la somme déjà investie, même 0.' : !(cible > depart && cible < 1e8) ? 'Le montant visé doit dépasser la somme de départ.'
+    : !JOUR.test(depuis) || depuis > isoJour() ? 'La date de départ ne peut pas être dans le futur.' : !JOUR.test(echeance) || rangMois(echeance) <= rangMois(depuis) ? 'L\'échéance doit tomber au moins un mois après le départ.' : '';
+  $('obj-err').textContent = faute; if (faute) return;
+  CFG.objectif = {...CFG.objectif, depart: r2(depart), depuis, cible: r2(cible), echeance}; state.objEdit = false; garderSalaire(0); renderObjectif(); window.scrollTo(0, 0);
+});
+$('obj-modifier').addEventListener('click', () => { state.objEdit = true; renderObjectif(); window.scrollTo(0, 0); });
+$('obj-annuler').addEventListener('click', () => { state.objEdit = false; renderObjectif(); });
+$('vers-ouvrir').addEventListener('click', () => {
+  $('vers-banque').replaceChildren(...[...BANKS, 'Autre compte'].map(b => el('option', {value: b}, b))); if (BANKS.includes(CFG.banquePrincipale)) $('vers-banque').value = CFG.banquePrincipale;
+  $('vers-date').value = isoJour(); $('vers-form').hidden = false; $('vers-ouvrir').hidden = true; $('vers-montant').focus();
+});
+$('vers-annuler').addEventListener('click', fermerVersement);
+$('vers-ok').addEventListener('click', () => {
+  const montant = r2(nombre($('vers-montant').value)), date = $('vers-date').value, banque = $('vers-banque').value, o = CFG.objectif;
+  const faute = !(montant > 0 && montant < 1e7) ? 'Indique un montant positif.' : !JOUR.test(date) || date > isoJour() ? 'La date ne peut pas être dans le futur.'
+    : date <= o.depuis ? 'Ce versement est déjà compris dans ta somme de départ du ' + dateLongue(o.depuis) + '.'
+    : COUVERTURE.some(c => c.bank === banque && date >= c.du && date <= c.au) ? 'Le relevé de ce compte couvre déjà cette date.' : '';
+  $('vers-err').textContent = faute; if (faute) return;
+  CFG.objectif = {...o, versements: [...(o.versements || []), {id: Date.now(), date, montant, banque}]}; garderSalaire(0); fermerVersement(); renderObjectif(); alerte('Versement ajouté.');
+});
+$('val-ok').addEventListener('click', () => {
+  const v = nombre($('val-saisie').value); if (!(v >= 0 && v < 1e8)) return alerte('Indique la valeur de ton portefeuille.');
+  CFG.objectif = {...CFG.objectif, valeur: r2(v), valeurDate: isoJour()}; $('val-saisie').value = ''; garderSalaire(0); renderObjectif(); alerte('Valeur mise à jour.');
+});
 // ---------- Verrou, import et sauvegarde ----------
 let toastT;
 function alerte(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, 3500); }
@@ -443,10 +556,11 @@ function porte(nom) {
 }
 function demarrer({donnees, corrections}) {
   overrides = corrections || {}; preparer(donnees); textes(); porte('');
-  if (VIEWS.includes(location.hash.slice(1))) fromHash(); else render();
+  // Chaque ouverture commence par l'objectif.
+  history.replaceState(null, '', location.pathname + location.search); state.view = 'objectif'; render(); window.scrollTo(0, 0);
 }
 function verrouiller() {
-  coffre.fermer(); viderSalaire(); closeSheet(); RAW = []; overrides = {}; CFG = {}; state.search = ''; state.opFilter = 'depenses'; state.comEdit = false;
+  coffre.fermer(); viderSalaire(); viderObjectif(); closeSheet(); RAW = []; overrides = {}; CFG = {}; state.search = ''; state.opFilter = 'depenses'; state.comEdit = false;
   for (const n of ['com-total', 'com-paye', 'com-autre', 'com-list', 'com-var', 'hero-total', 'cat-list', 'habits', 'soldes', 'calendar', 'bud-list', 'cc-list', 'ops', 'rules', 'verifier']) $(n).replaceChildren();
   porte('verrou');
 }
@@ -483,7 +597,7 @@ $('g-ouvrir').addEventListener('click', ouvrir);
 for (const i of ['g-code1', 'g-code2']) $(i).addEventListener('input', () => $('g-err1').textContent = '');
 $('g-code').addEventListener('keydown', e => { if (e.key === 'Enter') ouvrir(); });
 $('g-oubli').addEventListener('click', () => $('g-oubli-conf').hidden = false);
-const toutEffacer = async () => { await coffre.effacer(); viderSalaire(); CFG = {}; RAW = []; overrides = {}; localStorage.removeItem('depenses-ui'); porte('importer'); };
+const toutEffacer = async () => { await coffre.effacer(); viderSalaire(); viderObjectif(); CFG = {}; RAW = []; overrides = {}; localStorage.removeItem('depenses-ui'); porte('importer'); };
 $('g-effacer').addEventListener('click', toutEffacer);
 
 // Un second appui confirme les actions qui effacent.

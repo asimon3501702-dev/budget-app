@@ -30,6 +30,7 @@ button{font:inherit;color:inherit}
 .big{font-size:clamp(38px,11vw,48px);font-weight:800;letter-spacing:-.02em;line-height:1.05;margin:10px 0 4px}
 .sub{color:var(--mute);font-size:14px}
 .delta{display:inline-flex;align-items:center;gap:4px;font-weight:600;font-size:14px;border-radius:8px;padding:2px 8px;background:rgba(79,209,165,.12);color:var(--acc2)}
+.delta.att{background:rgba(245,181,68,.12);color:var(--warn)}
 .delta.up{background:rgba(255,107,107,.12);color:var(--bad)}
 h2{font-size:18px;font-weight:700;margin:30px 2px 12px;display:flex;justify-content:space-between;align-items:baseline}
 h2 small{font:500 13px var(--txt);color:var(--mute)}
@@ -65,6 +66,10 @@ h2 small{font:500 13px var(--txt);color:var(--mute)}
 .row .r small{display:block;font:500 12px var(--txt);color:var(--mute)}
 .pbar{height:4px;border-radius:2px;background:var(--card2);margin-top:6px;overflow:hidden}
 .pbar i{display:block;height:100%;border-radius:2px}
+.jauge{height:12px;border-radius:6px;background:var(--card2);overflow:hidden;margin:16px 0 12px}
+.jauge i{display:block;height:100%;border-radius:6px;background:var(--acc2)}
+.champ{display:block;margin:12px 2px 0;font-size:13px;color:var(--mute)}
+.champ .search{margin-top:6px;-webkit-appearance:none;appearance:none;min-height:50px}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .stat .l{font-size:12px;color:var(--mute)}
 .stat .v{font:800 22px var(--num);margin-top:2px;font-variant-numeric:tabular-nums}
@@ -83,7 +88,7 @@ h2 small{font:500 13px var(--txt);color:var(--mute)}
 .datehdr{font-size:12px;color:var(--mute);padding:16px 4px 6px;font-weight:600;text-transform:capitalize}
 .pos{color:var(--acc2)!important}
 .tabs{position:fixed;left:0;right:0;bottom:0;background:rgba(14,15,20,.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-top:1px solid var(--line);padding:6px 8px calc(env(safe-area-inset-bottom) + 6px);z-index:5}
-.tabs>div{max-width:520px;margin:0 auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+.tabs>div{max-width:520px;margin:0 auto;display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
 .tab{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10.5px;color:var(--dim);min-height:52px;justify-content:center;cursor:pointer;font-weight:500}
 .tab svg{width:22px;height:22px}
 .tab[aria-current=page]{color:var(--ink)}
@@ -100,7 +105,7 @@ table{border-collapse:collapse;width:100%}
 .warn li{margin:6px 0;font-size:14px}
 ul{padding-left:1.1em;margin:4px 0}
 [hidden]{display:none!important}
-@media(max-width:360px){.donut{grid-template-columns:1fr}.donut svg{max-width:170px;margin:0 auto}}
+@media(max-width:360px){.tab{font-size:9px}.donut{grid-template-columns:1fr}.donut svg{max-width:170px;margin:0 auto}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .gate{position:fixed;inset:0;z-index:20;background:radial-gradient(120% 60% at 50% 0,#1a1d33 0,var(--bg) 60%);overflow:auto}
 .gate>div{max-width:420px;min-height:100%;margin:0 auto;padding:calc(env(safe-area-inset-top) + 56px) 24px calc(env(safe-area-inset-bottom) + 32px);display:flex;flex-direction:column;gap:14px}
@@ -154,7 +159,59 @@ ul{padding-left:1.1em;margin:4px 0}
 </div></div>
 <div class="toast" id="toast" role="status" hidden></div>
 <main class="app" id="app" hidden>
-  <section id="v-accueil" data-view>
+  <section id="v-objectif" data-view>
+    <div class="top"><h1>Objectif</h1><span class="badge" id="obj-fin" hidden></span></div>
+    <div id="obj-form" class="card acts" style="margin-top:16px" hidden>
+      <b>Ton objectif d'investissement</b>
+      <label class="champ">Déjà investi au départ, en euros<input class="search" id="obj-depart" type="text" inputmode="decimal" autocomplete="off"></label>
+      <label class="champ">À la date du<input class="search" id="obj-depuis" type="date"></label>
+      <label class="champ">Montant visé, en euros<input class="search" id="obj-cible" type="text" inputmode="decimal" autocomplete="off"></label>
+      <label class="champ">À atteindre pour le<input class="search" id="obj-echeance" type="date"></label>
+      <p class="err" id="obj-err" role="alert" style="margin:0"></p>
+      <button class="btn primary" id="obj-ok">Enregistrer</button>
+      <button class="link" id="obj-annuler">Annuler</button>
+    </div>
+    <div id="obj-suivi" hidden>
+      <div class="big" id="obj-verse"></div>
+      <div class="sub" id="obj-sub"></div>
+      <div class="jauge" id="obj-jauge" role="img"><i></i></div>
+      <span class="delta" id="obj-statut"></span>
+      <p class="note" id="obj-statut-note"></p>
+
+      <h2 id="obj-mois-titre"></h2>
+      <div class="card">
+        <div class="grid2"><div class="stat"><div class="l">Encore à investir</div><div class="v" id="obj-encore"></div></div><div class="stat"><div class="l">Déjà versé ce mois-ci</div><div class="v" id="obj-ce-mois"></div></div></div>
+        <p class="note" id="obj-calcul" style="margin-left:0"></p>
+        <button class="btn primary" id="vers-ouvrir" style="width:100%;margin-top:14px">Ajouter un versement</button>
+        <div id="vers-form" class="acts" hidden>
+          <label class="champ">Montant, en euros<input class="search" id="vers-montant" type="text" inputmode="decimal" autocomplete="off"></label>
+          <label class="champ">Date<input class="search" id="vers-date" type="date"></label>
+          <label class="champ">Depuis le compte<select class="search" id="vers-banque"></select></label>
+          <p class="err" id="vers-err" role="alert" style="margin:0"></p>
+          <button class="btn primary" id="vers-ok">Enregistrer le versement</button>
+          <button class="link" id="vers-annuler">Annuler</button>
+        </div>
+      </div>
+
+      <h2>Repères <small>cumul versé</small></h2>
+      <div class="card" style="padding:6px 16px"><div class="list" id="obj-reperes"></div></div>
+
+      <h2>Valeur de marché <small>à part</small></h2>
+      <div class="card">
+        <div class="grid2"><div class="stat"><div class="l">Valeur du portefeuille</div><div class="v" id="val-montant"></div></div><div class="stat"><div class="l">Écart avec tes versements</div><div class="v" id="val-ecart"></div></div></div>
+        <p class="note" id="val-note" style="margin-left:0"></p>
+        <label class="champ">Nouvelle valeur, en euros<input class="search" id="val-saisie" type="text" inputmode="decimal" autocomplete="off"></label>
+        <button class="btn" id="val-ok" style="width:100%;margin-top:10px">Mettre à jour la valeur</button>
+      </div>
+
+      <h2>Mes versements</h2>
+      <div class="card" style="padding:6px 16px"><div class="list" id="obj-versements"></div></div>
+      <p class="note" id="obj-source"></p>
+      <button class="btn" id="obj-modifier" style="width:100%;margin-top:16px">Modifier l'objectif</button>
+    </div>
+  </section>
+
+  <section id="v-accueil" data-view hidden>
     <div class="top"><h1>Dépenses</h1><span class="badge" id="scope-badge"></span></div>
     <div class="big" id="hero-total">…</div>
     <div class="sub"><span class="delta" id="hero-delta" hidden></span> <span id="hero-sub"></span></div>
@@ -280,6 +337,7 @@ ul{padding-left:1.1em;margin:4px 0}
 </main>
 
 <nav class="tabs" hidden aria-label="Navigation"><div>
+  <button class="tab" data-tab="objectif"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 21V4M6 5h12l-3 4 3 4H6"/></svg>Objectif</button>
   <button class="tab" data-tab="accueil"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 17l5-5 4 3 8-8"/><path d="M15 7h5v5"/></svg>Dépenses</button>
   <button class="tab" data-tab="recurrent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>Récurrent</button>
   <button class="tab" data-tab="budget"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 4v8h8"/></svg>Budget</button>
