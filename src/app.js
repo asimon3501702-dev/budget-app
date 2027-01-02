@@ -273,6 +273,12 @@ function renderObjectif() {
   $('val-montant').textContent = connue ? eur0.format(o.valeur) : 'à saisir';
   $('val-ecart').textContent = connue ? (ecart > 0 ? '+' : '') + eur0.format(ecart) : '–';
   $('val-note').textContent = (connue ? 'Valeur saisie le ' + dateLongue(o.valeurDate) + '. ' : '') + 'Elle ne change ni ton avancement ni l\'effort du mois.';
+  // patrimoine : placements + épargne de précaution, sans effet sur l'avancement
+  const placements = connue ? r2(s.verse + ecart) : s.verse, reserve = o.precaution;
+  $('pat-total').textContent = eur0.format(placements + (reserve || 0));
+  $('pat-list').replaceChildren(
+    catRow('Placements', '#4fd1a5', connue ? 'valeur du ' + dateLongue(o.valeurDate) + (s.verse !== s.cumul(d => d <= o.valeurDate) ? ', plus les versements depuis' : '') : 'sommes versées, faute de valeur de marché', eur0.format(placements)),
+    catRow('Épargne de précaution', '#38bdf8', reserve != null ? 'saisie le ' + dateLongue(o.precautionDate) : 'pas encore saisie', reserve != null ? eur0.format(reserve) : '–'));
   // versements
   const lignes = [...s.parMois].filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[0] - a[0]).map(([i, v]) => { const l = catRow(nomMois(i) + ' ' + Math.floor(i / 12), '#4fd1a5', 'achats moins ventes', eur2.format(v)); l.querySelector('.t').style.textTransform = 'capitalize'; return l; });
   const saisies = s.manuels.slice().sort((a, b) => a.date < b.date ? 1 : -1).map(v => catRow('Saisi le ' + dateFr(v.date), '#7c8cff', (SHORT[v.banque] || 'Autre compte') + (v.remplace ? ' · remplacé par le relevé' : v.date > o.depuis ? '' : ' · avant le départ, non compté'), eur2.format(v.montant), state.versSur === v.id ? 'confirmer ?' : 'retirer', () => retirerVersement(v.id)));
@@ -292,8 +298,8 @@ function retirerVersement(id) {
 function fermerVersement() { $('vers-form').hidden = true; $('vers-ouvrir').hidden = false; $('vers-montant').value = ''; $('vers-err').textContent = ''; }
 function viderObjectif() {
   fermerVersement(); state.objEdit = false; state.versSur = 0; $('obj-form').hidden = $('obj-suivi').hidden = $('obj-fin').hidden = true;
-  for (const i of ['obj-depart', 'obj-cible', 'obj-depuis', 'obj-echeance', 'val-saisie', 'vers-date']) $(i).value = '';
-  for (const i of ['obj-verse', 'obj-sub', 'obj-statut', 'obj-statut-note', 'obj-encore', 'obj-ce-mois', 'obj-calcul', 'obj-reperes', 'val-montant', 'val-ecart', 'val-note', 'obj-versements', 'obj-source', 'obj-fin', 'vers-banque']) $(i).replaceChildren();
+  for (const i of ['obj-depart', 'obj-cible', 'obj-depuis', 'obj-echeance', 'val-saisie', 'pre-saisie', 'vers-date']) $(i).value = '';
+  for (const i of ['obj-verse', 'obj-sub', 'obj-statut', 'obj-statut-note', 'obj-encore', 'obj-ce-mois', 'obj-calcul', 'obj-reperes', 'val-montant', 'val-ecart', 'val-note', 'pat-total', 'pat-list', 'obj-versements', 'obj-source', 'obj-fin', 'vers-banque']) $(i).replaceChildren();
   $('obj-jauge').removeAttribute('aria-label'); $('obj-jauge').firstElementChild.style.width = 0;
 }
 
@@ -588,6 +594,10 @@ $('vers-ok').addEventListener('click', () => {
 $('val-ok').addEventListener('click', () => {
   const v = nombre($('val-saisie').value); if (!(v >= 0 && v < 1e8)) return alerte('Indique la valeur de ton portefeuille.');
   CFG.objectif = {...CFG.objectif, valeur: r2(v), valeurDate: isoJour()}; $('val-saisie').value = ''; garderSalaire(0); renderObjectif(); alerte('Valeur mise à jour.');
+});
+$('pre-ok').addEventListener('click', () => {
+  const v = nombre($('pre-saisie').value); if (!(v >= 0 && v < 1e8)) return alerte('Indique le montant de ton épargne de précaution.');
+  CFG.objectif = {...CFG.objectif, precaution: r2(v), precautionDate: isoJour()}; $('pre-saisie').value = ''; garderSalaire(0); renderObjectif(); alerte('Épargne mise à jour.');
 });
 // ---------- Verrou, import et sauvegarde ----------
 let toastT;
