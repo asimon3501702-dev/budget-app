@@ -13,6 +13,14 @@ const COLORS = {
   'Impôts': '#d6a36b', "Retraits d'espèces": '#94a3b8', 'Frais bancaires': '#fb923c', 'Dons': '#f9a8d4', "Jeux d'argent": '#fbbf24'
 };
 const SPEND_CATS = Object.keys(COLORS);
+// Logos et couleurs de marque. `graphe` : teinte lisible sur fond noir pour les barres et les points.
+const MARQUES = [
+  {nom: /trade republic/i, graphe: '#f3f4f7', fond: '#ffffff', box: '-70 -70 652 652', traits: [['M168.7 71.3L0 126v156.7L168.7 228c13.3-4 27.3-4 40.7.7l62 21.3c13.3 4.7 27.3 4.7 40.7.7L511.3 196V39.3L312 94c-13.3 4-27.3 4-40.7-.7l-62-21.3c-12.6-4-27.3-4.7-40.6-.7m0 190L0 316v156.7L168.7 418c13.3-4 27.3-4 40.7.7l62 21.3c13.3 4.7 27.3 4.7 40.7.7L512 386V229.3L312.7 284c-13.3 4-27.3 4-40.7-.7L210 262c-13.3-4-28-4.7-41.3-.7', '#000000']]},
+  {nom: /soci[ée]t[ée] g[ée]n[ée]rale/i, graphe: '#e60028', fond: '#000000', box: '0 0 40 40', traits: [['M0 0H40V20H0Z', '#e60028'], ['M9 18.5H31V21.5H9Z', '#ffffff']]},
+  {nom: /banque populaire/i, graphe: '#43b8eb', fond: 'linear-gradient(135deg,#43b8eb,#192a6b 75%)', box: '0 0 40 40', traits: [['M11 12.5h3v5h5v3h-5v5h-3v-5H6v-3h5ZM22.3 13l2.1-2 4.1 4.3 4.1-4.3 2.1 2-4.1 4.5 4.1 4.5-2.1 2-4.1-4.3-4.1 4.3-2.1-2 4.1-4.5Z', '#ffffff']]},
+  {nom: /revolut/i, graphe: '#0075eb', fond: '#ffffff', box: '-8 -8 40 40', traits: [['M20.9133 6.9566C20.9133 3.1208 17.7898 0 13.9503 0H2.424v3.8605h10.9782c1.7376 0 3.177 1.3651 3.2087 3.043.016.84-.2994 1.633-.8878 2.2324-.5886.5998-1.375.9303-2.2144.9303H9.2322a.2756.2756 0 0 0-.2755.2752v3.431c0 .0585.018.1142.052.1612L16.2646 24h5.3114l-7.2727-10.094c3.6625-.1838 6.61-3.2612 6.61-6.9494zM6.8943 5.9229H2.424V24h4.4704z', '#000000']]}
+];
+const marque = b => MARQUES.find(m => m.nom.test(b));
 
 
 const $ = id => document.getElementById(id);
@@ -50,7 +58,11 @@ function recurrents(rows) {
     if (estArrete(cle)) continue;
     const f = list[0]; let keep = list;
     // Dernière échéance de chaque prélèvement : 26 jours glissants, pour garder deux contrats au même nom.
-    if (f.rec !== 'Abonnement annuel') { const jours = d => Date.parse(d) / 864e5, fin = Math.max(...list.map(r => jours(r.date))); keep = list.filter(r => fin - jours(r.date) < 26); }
+    if (f.rec !== 'Abonnement annuel') { const jours = d => Date.parse(d) / 864e5, fin = Math.max(...list.map(r => jours(r.date))); keep = list.filter(r => fin - jours(r.date) < 26);
+      // Un second contrat au même nom (box et mobile) reste compté quand son prélèvement manque : on le reconnaît à un autre montant payé le même mois.
+      const proche = (a, b) => Math.abs(a.amount - b.amount) <= 0.2 * Math.max(Math.abs(a.amount), Math.abs(b.amount));
+      for (const p of [...list].sort((a, b) => a.date < b.date ? 1 : -1)) if (!keep.some(k => proche(k, p)) && list.some(q => Math.abs(jours(q.date) - jours(p.date)) < 26 && !proche(p, q) && keep.some(k => proche(k, q)))) keep.push(p);
+    }
     for (const r of keep) {
       let montant = r2(-r.amount);
       if (keep.length === 1 && CFG.tarifs[cle] != null) montant = CFG.tarifs[cle];
@@ -58,7 +70,8 @@ function recurrents(rows) {
     }
   }
   // Rang par montant : distingue deux contrats au même nom, par exemple box et mobile.
-  const rang = new Map(); for (const r of [...out].sort((a, b) => b.montant - a.montant)) { const n = (rang.get(r.cle) || 0) + 1; rang.set(r.cle, n); r.id = r.cle + '#' + n; r.rang = n; }
+  const rang = new Map(); for (const r of [...out].sort((a, b) => b.montant - a.montant)) { const n = (rang.get(r.cle) || 0) + 1; rang.set(r.cle, n); r.rang = n; }
+  for (const r of out) { const n = rang.get(r.cle); r.id = r.cle + '#' + r.rang + (n > 1 ? '/' + n : ''); r.nom = n > 1 && r.label === CFG.commun.box ? (r.rang === 1 ? 'Box ' + r.label : r.label + ' (forfait mobile)') : r.label; }
   return out.sort((a, b) => a.jour - b.jour || b.montant - a.montant);
 }
 // Dépenses de l'appartement partagé : choix par défaut, modifiable dans l'app et gardé dans le coffre.
@@ -104,7 +117,7 @@ function preparer(pack) {
   RAW = cles(pack.operations); COUVERTURE = pack.couverture || [];
   const noms = CFG.banques.map(b => b.nom); for (const r of RAW) if (!noms.includes(r.bank)) { noms.push(r.bank); CFG.banques.push({nom: r.bank}); }
   BANKS = noms; SHORT = {}; BANK_COLORS = {};
-  CFG.banques.forEach((b, i) => { SHORT[b.nom] = b.court || b.nom; BANK_COLORS[b.nom] = /^#[0-9a-f]{6}$/i.test(b.couleur || '') ? b.couleur : PALETTE[i % PALETTE.length]; });
+  CFG.banques.forEach((b, i) => { SHORT[b.nom] = b.court || b.nom; BANK_COLORS[b.nom] = marque(b.nom)?.graphe || (/^#[0-9a-f]{6}$/i.test(b.couleur || '') ? b.couleur : PALETTE[i % PALETTE.length]); });
   const finP = RAW.reduce((m, r) => r.bank === CFG.banquePrincipale && r.date > m ? r.date : m, '');
   if (CFG.variablesDepuis && finP) { const [y, m, j] = finP.split('-').map(Number), [y0, m0] = CFG.variablesDepuis.split('-').map(Number); CFG.variablesMois = Math.max(1, Math.round(((y - y0) * 12 + m - m0 + j / new Date(y, m, 0).getDate()) * 10) / 10); }
   FIN = RAW.reduce((m, r) => r.date > m ? r.date : m, ''); AN = +FIN.slice(0, 4);
@@ -194,6 +207,13 @@ const catRow = (name, color, sub, value, extra, onclick, pbar) => el('button', {
   el('span', {class: 'ico', style: 'background:' + color}, initials(name)),
   el('span', {}, el('span', {class: 't'}, name), el('span', {class: 's'}, sub), pbar != null ? el('div', {class: 'pbar'}, el('i', {style: `width:${pbar}%;background:${color}`})) : null),
   el('span', {class: 'r'}, value, extra ? el('small', {}, extra) : null));
+
+const logoBanque = b => {
+  const m = marque(b); if (!m) return el('span', {class: 'ico', style: 'background:' + BANK_COLORS[b]}, initials(b));
+  const svg = svgEl('svg', {viewBox: m.box, width: '100%', height: '100%', 'aria-hidden': 'true'}); svg.append(...m.traits.map(([d, fill]) => svgEl('path', {d, fill})));
+  return el('span', {class: 'ico logo', style: 'background:' + m.fond}, svg);
+};
+const avecLogo = (ligne, b) => { ligne.firstChild.replaceWith(logoBanque(b)); return ligne; };
 
 // ---------- Objectif d'investissement ----------
 // Tout vient de CFG.objectif, saisi sur le téléphone et gardé dans le coffre. Aucun montant ici.
@@ -334,34 +354,41 @@ function renderRecurrent() {
     const p = mensuels.filter(r => r.bank === b).reduce((s, r) => s + r.montant, 0), n = mensuels.filter(r => r.bank === b).length;
     const card = el('div', {class: 'card', style: 'padding:14px 16px'});
     card.append(el('div', {style: 'display:flex;justify-content:space-between;align-items:center;gap:10px'},
-      el('div', {style: 'display:flex;gap:12px;align-items:center'}, el('span', {class: 'ico', style: 'background:' + BANK_COLORS[b]}, initials(b)), el('div', {}, el('div', {style: 'font-weight:600'}, b), el('div', {class: 'note', style: 'margin:0'}, n + (n > 1 ? ' prélèvements' : ' prélèvement')))),
+      el('div', {style: 'display:flex;gap:12px;align-items:center'}, logoBanque(b), el('div', {}, el('div', {style: 'font-weight:600'}, b), el('div', {class: 'note', style: 'margin:0'}, n + (n > 1 ? ' prélèvements' : ' prélèvement')))),
       el('div', {class: 'num', style: 'font-size:22px;font-weight:800'}, eur0.format(p))));
     return card;
   }));
-  // dépenses communes
-  const communs = mensuels.filter(estCommun).sort((a, b) => b.montant - a.montant);
-  const part = state.ccSplit / 100, maPart = r => r.type === 'Loyer' ? r.montant / 0.5 * part : r.montant * part;
-  const paye = communs.reduce((s, r) => s + r.montant, 0), mien = communs.reduce((s, r) => s + maPart(r), 0);
-  $('com-total').textContent = eur2.format(mien); $('com-paye').textContent = eur2.format(paye);
-  $('com-autre').textContent = Math.abs(paye - mien) < 0.005 ? '' : (paye > mien ? 'Tu avances ' + eur2.format(paye - mien) + ' par mois pour l\'autre personne.' : 'L\'autre personne avance ' + eur2.format(mien - paye) + ' par mois pour toi.');
-  $('com-list').replaceChildren(...(state.comEdit ? mensuels : communs).map(r => {
-    const l = catRow(r.label, COLORS[r.cat] || '#9ca3af', 'le ' + r.jour + ' · ' + SHORT[r.bank] + (r.type === 'Loyer' ? ' · déjà ta moitié' : ''), (state.comEdit ? (estCommun(r) ? '✓ ' : '') : '') + eur2.format(r.montant), state.comEdit ? (estCommun(r) ? 'commune' : 'perso') : 'ta part ' + eur2.format(maPart(r)),
-      state.comEdit ? () => { CFG.partage = {...CFG.partage, [r.id]: !estCommun(r)}; garderSalaire(0); renderRecurrent(); } : null);
-    if (state.comEdit) l.setAttribute('aria-pressed', String(estCommun(r)));
-    return l;
-  }));
-  if (!communs.length && !state.comEdit) $('com-list').replaceChildren(el('p', {class: 'note'}, 'Aucune dépense commune choisie.'));
-  const courses = (anneeType(rows, rec).find(r => r.cat === 'Courses') || {mensuel: 0}).mensuel;
+  // vie commune et perso
+  const communs = mensuels.filter(estCommun), perso = rec.filter(r => !communs.includes(r)).sort((a, b) => a.annuel - b.annuel || b.montant - a.montant);
+  const paye = communs.reduce((s, r) => s + r.montant, 0), moi = tot - paye;
+  $('rec-stack').replaceChildren(el('i', {style: `display:block;flex:${moi};background:var(--acc)`}), el('i', {style: `display:block;flex:${paye};background:var(--acc2)`}));
+  $('rec-moi').textContent = eur0.format(moi); $('rec-commun').textContent = eur0.format(paye);
+  $('rec-moi-n').textContent = (mensuels.length - communs.length) + ' prélèvements'; $('rec-commun-n').textContent = communs.length + ' prélèvements, loyer compris';
+  const at = anneeType(rows, rec), cc = compteCommun(rec, at), t = state.ccLoyer ? cc.avec : cc.sans;
+  $('com-total').textContent = eur0.format(t.moi); $('com-part-autre').textContent = eur0.format(t.autre); $('com-foyer').textContent = eur0.format(t.total);
+  $('com-seg').replaceChildren(...[[false, 'Sans le loyer', cc.sans], [true, 'Avec le loyer', cc.avec]].map(([v, l, x]) => el('button', {'aria-pressed': String(state.ccLoyer === v), onclick: () => { state.ccLoyer = v; save(); renderRecurrent(); }}, l + ' · ' + eur0.format(x.moi))));
+  $('com-seg').hidden = !cc.loyer;
+  const ouPaye = r => 'le ' + r.jour + ' · ' + SHORT[r.bank];
+  const basculer = r => () => { CFG.partage = {...CFG.partage, [r.id]: !estCommun(r)}; garderSalaire(0); renderRecurrent(); };
+  const ligneCom = l => catRow(l.nom, l.color, eur2.format(l.foyer) + ' à deux · ' + ouPaye(l.r), eur2.format(l.mien), 'ta part');
+  $('com-list').replaceChildren(...(state.comEdit ? [...mensuels].sort((a, b) => estCommun(b) - estCommun(a) || b.montant - a.montant).map(r => { const c = estCommun(r), l = catRow(r.nom, COLORS[r.cat] || '#9ca3af', ouPaye(r), (c ? '✓ ' : '') + eur2.format(r.montant), c ? 'commune' : 'perso', basculer(r)); l.setAttribute('aria-pressed', String(c)); return l; })
+    : [...(state.ccLoyer && cc.loyer ? [cc.loyer] : []).map(ligneCom),
+      catRow('Courses', COLORS['Courses'], '≈ ' + eur0.format(cc.courses.foyer) + ' à deux · estimation', '≈ ' + eur0.format(cc.courses.mien), 'ta part', () => { state.opFilter = 'cat:Courses'; state.search = ''; location.hash = 'operations'; }),
+      ...cc.fixes.map(ligneCom)]));
+  $('com-note').textContent = state.comEdit ? 'Touche une ligne pour la passer de perso à commune, ou l\'inverse.'
+    : 'Courses : moyenne de tes achats, en supposant que l\'autre personne dépense autant que toi.' + (cc.loyer && !state.ccLoyer ? ' Loyer non compris : ta part de ' + eur2.format(cc.loyer.mien) + ' reste payée à part.' : '');
   const ponctuels = rows.filter(r => maisonCommun(r) && r.date.startsWith(String(AN))).sort((a, b) => a.date < b.date ? 1 : -1);
-  $('com-var').replaceChildren(catRow('Courses', COLORS['Courses'], 'moyenne de tes achats', '≈ ' + eur0.format(courses), 'par mois', () => { state.opFilter = 'cat:Courses'; state.search = ''; location.hash = 'operations'; }),
-    ...ponctuels.map(r => catRow(r.label, COLORS[r.cat] || '#9ca3af', dateFr(r.date) + ' · ' + SHORT[r.bank] + (CFG.partageOps?.[r.key] ? '' : ' · supposé'), eur2.format(-r.amount), 'ponctuel', () => openSheet(r))));
-  $('com-edit').textContent = state.comEdit ? 'Terminé' : 'Modifier la liste';
+  $('com-var-bloc').hidden = !ponctuels.length;
+  $('com-var').replaceChildren(...ponctuels.map(r => catRow(r.label, COLORS[r.cat] || '#9ca3af', dateFr(r.date) + ' · ' + SHORT[r.bank] + (CFG.partageOps?.[r.key] ? '' : ' · supposé'), eur2.format(-r.amount), 'ponctuel', () => openSheet(r))));
+  $('com-edit').textContent = state.comEdit ? 'Terminé' : 'Changer ce qui est commun';
+  $('perso-total').textContent = eur2.format(moi) + ' par mois';
+  $('perso-list').replaceChildren(...perso.map(r => catRow(r.nom, COLORS[r.cat] || '#9ca3af', (r.annuel ? 'le ' + r.jour + ' ' + MOIS_LONG[r.moisAn - 1] + ' · ' + SHORT[r.bank] : ouPaye(r)) + ' · ' + r.type, eur2.format(r.montant), r.annuel ? 'par an, hors total' : null)));
   // calendrier
   const byDay = new Map(); for (const r of mensuels) (byDay.get(r.jour) || byDay.set(r.jour, []).get(r.jour)).push(r);
   $('calgrid').replaceChildren(...Array.from({length: 31}, (_, i) => { const dd = i + 1, list = byDay.get(dd); const b = el('button', {class: list ? 'has' : '', 'aria-pressed': String(state.calDay === dd), 'aria-label': dd + (list ? ' : ' + list.length + ' prélèvement(s)' : ''), onclick: () => { state.calDay = state.calDay === dd ? 0 : dd; renderRecurrent(); }}, String(dd)); if (list) b.style.setProperty('--dotc', BANK_COLORS[list[0].bank]); return b; }));
-  const shown = (state.calDay ? rec.filter(r => !r.annuel && r.jour === state.calDay) : rec);
+  const shown = state.calDay ? mensuels.filter(r => r.jour === state.calDay) : [];
   $('cal-sel').textContent = state.calDay ? 'le ' + state.calDay + ' · ' + eur2.format(shown.reduce((s, r) => s + r.montant, 0)) : 'touche un jour';
-  $('calendar').replaceChildren(...shown.map(r => catRow(r.label, BANK_COLORS[r.bank], 'le ' + r.jour + (r.annuel ? ' ' + MOIS_LONG[r.moisAn - 1] + ', chaque année' : '') + ' · ' + SHORT[r.bank] + ' · ' + r.type, eur2.format(r.montant))));
+  $('calendar').replaceChildren(...shown.map(r => avecLogo(catRow(r.nom, BANK_COLORS[r.bank], SHORT[r.bank] + ' · ' + r.type, eur2.format(r.montant), estCommun(r) ? 'vie commune' : 'perso'), r.bank)));
   const bt = new Map(); for (const r of mensuels) bt.set(r.type, (bt.get(r.type) || 0) + r.montant);
   const pal = ['#4fd1a5', '#ff6b6b', '#818cf8', '#f5b544', '#38bdf8', '#c084fc', '#fb923c', '#f9a8d4'];
   const items = [...bt].sort((a, b) => b[1] - a[1]).map(([name, value], i) => ({name, value, color: pal[i % pal.length]}));
@@ -373,6 +400,16 @@ const maisonCommun = r => r.kind === 'Dépense' && !r.rec && r.cat !== 'Courses'
 function lignesCommunes(rec, at) {
   const communs = rec.filter(estCommun), courses = (at.find(r => r.cat === 'Courses') || {mensuel: 0}).mensuel;
   return {communs, loyer: communs.find(r => r.type === 'Loyer'), autres: communs.filter(r => r.type !== 'Loyer' && r.cat !== 'Courses'), courses};
+}
+// Ce que chacun verse par mois sur le compte commun. Totaux = somme des parts arrondies, pour que l'affichage tombe juste.
+function compteCommun(rec, at) {
+  const part = state.ccSplit / 100, {loyer, autres, courses} = lignesCommunes(rec, at);
+  const ligne = (nom, foyer, color, r) => ({nom, foyer, mien: foyer * part, color, r});
+  const fixes = autres.map(r => ligne(r.nom, r.montant, COLORS[r.cat] || '#9ca3af', r)).sort((a, b) => b.foyer - a.foyer);
+  const lCourses = ligne('Courses', courses / 0.5, COLORS['Courses']), lLoyer = loyer ? ligne('Loyer', loyer.montant / 0.5, '#2f9e7a', loyer) : null;
+  const somme = l => { const f = l.reduce((s, x) => s + x.foyer, 0), moi = Math.round(f * part), autre = Math.round(f * (1 - part)); return {moi, autre, total: moi + autre}; };
+  const base = [...fixes, lCourses];
+  return {fixes, courses: lCourses, loyer: lLoyer, sans: somme(base), avec: somme(lLoyer ? [...base, lLoyer] : base)};
 }
 const NECESSAIRES = ['Santé & soins', 'Transports du quotidien', 'Impôts', 'Assurances', 'Frais bancaires', 'Crédits', 'Logement & énergie', 'Téléphonie & internet'];
 function repartir(salaire, partEpargne, rec, at) {
@@ -428,15 +465,11 @@ function renderBudget() {
   fold($('bud-list'), 'bud', items.map(i => catRow(i.name, i.color, [i.r.fixe > 0.5 ? eur0.format(i.r.fixe) + ' fixes' : '', i.r.variable > 0.5 ? eur0.format(i.r.variable) + ' variables' : ''].filter(Boolean).join(' + ') + ' / mois', eur0.format(i.value), 'par an', null, i.value / items[0].value * 100)));
   renderSalaire(rec, at);
   // compte commun
-  const part = state.ccSplit / 100;
-  const {loyer, autres, courses} = lignesCommunes(rec, at);
-  const lines = [{name: 'Courses', foyer: courses / 0.5, color: COLORS['Courses']}, ...autres.map(r => ({name: r.label, foyer: r.montant, color: COLORS[r.cat] || '#9ca3af'}))];
-  if (state.ccLoyer) lines.push({name: 'Loyer', foyer: loyer ? loyer.montant / 0.5 : 0, color: '#2f9e7a'});
-  const foyer = lines.reduce((s, l) => s + l.foyer, 0);
-  $('cc-part').textContent = eur0.format(foyer * part); $('cc-foyer').textContent = eur0.format(foyer);
+  const cc = compteCommun(rec, at), t = state.ccLoyer ? cc.avec : cc.sans, lines = [cc.courses, ...cc.fixes, ...(state.ccLoyer && cc.loyer ? [cc.loyer] : [])];
+  $('cc-part').textContent = eur0.format(t.moi); $('cc-foyer').textContent = eur0.format(t.total);
   $('cc-split-v').textContent = state.ccSplit + ' %'; $('cc-split').value = state.ccSplit;
   $('cc-loyer').setAttribute('aria-pressed', String(state.ccLoyer));
-  $('cc-list').replaceChildren(...lines.map(l => catRow(l.name, l.color, eur2.format(l.foyer) + ' à deux', eur2.format(l.foyer * part), 'ta part')));
+  $('cc-list').replaceChildren(...lines.map(l => catRow(l.nom, l.color, eur2.format(l.foyer) + ' à deux', eur2.format(l.mien), 'ta part')));
 }
 function renderOperations() {
   const rows = tx();
@@ -573,7 +606,7 @@ function demarrer({donnees, corrections}) {
 }
 function verrouiller() {
   coffre.fermer(); viderSalaire(); viderObjectif(); closeSheet(); RAW = []; overrides = {}; CFG = {}; state.search = ''; state.opFilter = 'depenses'; state.comEdit = false;
-  for (const n of ['com-total', 'com-paye', 'com-autre', 'com-list', 'com-var', 'hero-total', 'cat-list', 'habits', 'soldes', 'calendar', 'bud-list', 'cc-list', 'ops', 'rules', 'verifier']) $(n).replaceChildren();
+  for (const n of ['rec-total', 'rec-sub', 'rec-moi', 'rec-commun', 'rec-stack', 'com-total', 'com-part-autre', 'com-foyer', 'com-seg', 'com-note', 'com-list', 'com-var', 'perso-total', 'perso-list', 'cc-part', 'cc-foyer', 'hero-total', 'cat-list', 'habits', 'soldes', 'calendar', 'bud-list', 'cc-list', 'ops', 'rules', 'verifier']) $(n).replaceChildren();
   porte('verrou');
 }
 async function lire(fichier) {
@@ -619,6 +652,7 @@ function confirmer(id, texte, action) {
 }
 confirmer('effacer', 'Appuie encore pour tout effacer', toutEffacer);
 confirmer('reset', 'Appuie encore pour confirmer', async () => { overrides = {}; await coffre.corrections(overrides); render(); alerte('Corrections effacées.'); });
+$('com-logo').replaceChildren(logoBanque('Revolut'));
 $('com-edit').addEventListener('click', () => { state.comEdit = !state.comEdit; renderRecurrent(); });
 $('verrouiller').addEventListener('click', verrouiller);
 $('maj').addEventListener('click', () => $('maj-fichier').click());

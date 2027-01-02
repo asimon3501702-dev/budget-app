@@ -60,6 +60,8 @@ h2 small{font:500 13px var(--txt);color:var(--mute)}
 .row{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 2px;border:0;border-bottom:1px solid var(--line);background:none;text-align:left;width:100%;cursor:pointer;min-height:56px}
 .row:last-child{border-bottom:0}
 .ico{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font:700 14px var(--num);color:#0a0b0f}
+.pt{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:7px}
+.logo{overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}.logo svg{display:block;min-height:0}
 .row .t{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .s{display:block;font-size:12px;color:var(--mute)}
 .row .r{text-align:right;white-space:nowrap;font-family:var(--num);font-weight:700}
@@ -241,19 +243,34 @@ ul{padding-left:1.1em;margin:4px 0}
     <div class="top"><h1>Récurrent</h1><span class="badge">chaque mois</span></div>
     <div class="big" id="rec-total">…</div>
     <div class="sub" id="rec-sub"></div>
+    <div class="card" style="margin-top:16px">
+      <div class="stack" id="rec-stack" style="margin:0 0 14px"></div>
+      <div class="grid2">
+        <div class="stat"><div class="l"><i class="pt" style="background:var(--acc)"></i>Pour moi</div><div class="v" id="rec-moi">…</div><div class="n" id="rec-moi-n"></div></div>
+        <div class="stat"><div class="l"><i class="pt" style="background:var(--acc2)"></i>Vie commune</div><div class="v" id="rec-commun">…</div><div class="n" id="rec-commun-n"></div></div>
+      </div>
+      <p class="note" style="margin-left:0">Ce qui sort de tes comptes aujourd'hui.</p>
+    </div>
+    <h2><span><i class="pt" style="background:var(--acc2)"></i>Vie commune</span> <small>compte Revolut</small></h2>
+    <div class="card">
+      <div style="display:flex;gap:12px;align-items:center"><span id="com-logo"></span><div><div class="note" style="margin:0">À verser sur Revolut, ta part par mois</div><div class="num" id="com-total" style="font-size:32px;font-weight:800;line-height:1.15">…</div></div></div>
+      <div class="grid2" style="margin-top:14px"><div class="stat"><div class="l">Part de l'autre personne</div><div class="v" id="com-part-autre">…</div></div><div class="stat"><div class="l">Total à deux</div><div class="v" id="com-foyer">…</div></div></div>
+      <div class="seg" id="com-seg" role="group" aria-label="Loyer"></div>
+      <div class="list" id="com-list" style="margin-top:8px"></div>
+      <p class="note" id="com-note" style="margin-left:0"></p>
+      <button class="btn" id="com-edit" style="width:100%;margin-top:12px">Changer ce qui est commun</button>
+      <div id="com-var-bloc">
+        <div class="l" style="font-weight:600;margin-top:18px">Achats ponctuels, hors versement</div>
+        <div class="list" id="com-var"></div>
+        <p class="note" style="margin-left:0">Montants payés en entier. Pour en ajouter un, touche-le dans Opérations puis « Dépense commune ».</p>
+      </div>
+      <p class="note" style="margin-left:0">Le pourcentage de ta part se règle dans Budget, « Compte commun ».</p>
+    </div>
+    <h2><span><i class="pt" style="background:var(--acc)"></i>Pour moi</span> <small id="perso-total"></small></h2>
+    <div class="card" style="padding:6px 16px"><div class="list" id="perso-list"></div></div>
     <h2>À avoir au 1er du mois</h2>
     <div class="list" id="soldes" style="gap:10px"></div>
     <p class="note">Prélèvements automatiques et loyer seulement, sans marge de sécurité. Tes dépenses par carte sont dans Dépenses et Budget.</p>
-    <h2>Dépenses communes <small>appartement</small></h2>
-    <div class="card">
-      <div class="grid2"><div class="stat"><div class="l">Ta part par mois</div><div class="v" id="com-total">…</div></div><div class="stat"><div class="l">Prélevé sur tes comptes</div><div class="v" id="com-paye">…</div></div></div>
-      <p class="note" id="com-autre" style="margin-left:0"></p>
-      <div class="list" id="com-list" style="margin-top:8px"></div>
-      <button class="btn" id="com-edit" style="width:100%;margin-top:12px">Modifier la liste</button>
-      <div class="l" style="font-weight:600;margin-top:18px">En plus, variable</div>
-      <div class="list" id="com-var"></div>
-      <p class="note">Achats variables : montants payés en entier, sans partage. Le pourcentage de ta part se règle dans Budget, « Compte commun ». Pour ajouter un achat, touche-le dans Opérations puis « Dépense commune ».</p>
-    </div>
     <h2>Calendrier <small id="cal-sel">touche un jour</small></h2>
     <div class="card">
       <div class="calgrid" id="calgrid"></div>
@@ -313,7 +330,7 @@ ul{padding-left:1.1em;margin:4px 0}
   </section>
 
   <section id="v-reglages" data-view hidden>
-    <div class="top"><h1>Réglages</h1><span class="badge">v67a781f</span></div>
+    <div class="top"><h1>Réglages</h1><span class="badge">v9b91f15</span></div>
     <h2>Mes données</h2>
     <div class="card acts">
       <div id="data-info"></div>
